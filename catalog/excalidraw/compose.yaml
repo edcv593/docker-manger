@@ -1,0 +1,5 @@
+services:
+  web:
+    image: excalidraw/excalidraw:latest
+    restart: unless-stopped
+    ports: ["${APP_BIND_IP:-127.0.0.1}:${APP_PORT}:80"]
