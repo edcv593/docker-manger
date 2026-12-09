@@ -2,5 +2,10 @@
 <style>body{font:16px system-ui;background:#f4f6fa;color:#192437;max-width:1100px;margin:auto;padding:24px}nav{display:flex;gap:24px}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:12px}article{background:white;padding:16px;border-radius:12px;overflow-wrap:anywhere}input{max-width:95%;padding:5px}button,a{color:#1958ad}summary,button{cursor:pointer}</style>
 <nav><a href="#installed">已安装</a><a href="#store">应用商店</a></nav><h1 id="installed">已安装</h1><section>
 {% for n,state,l,w,url in rows %}<article><b>{{n}}</b> · {{state}} {% if url %}<a href="{{url}}" target="_blank" rel="noopener noreferrer">打开</a>{% endif %}
+<details><summary>镜像更新 · {{checks.get(n, ["未检查"])[0]}}</summary>
+<p>{{checks.get(n, ["",""])[1]}}</p>
+<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="name" value="{{n}}">
+<select name="mode">{% for k,label in [("manual","手动"),("locked","锁定"),("auto","自动（商店应用）")] %}<option value="{{k}}" {% if policies.get(n,"manual")==k %}selected{% endif %}>{{label}}</option>{% endfor %}</select>
+<button formaction="/updates/policy">保存策略</button><button formaction="/updates/check">检查更新</button><button formaction="/updates/upgrade">立即更新</button></form></details>
 <details><summary>访问地址</summary><form action="/links" method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="name" value="{{n}}"><label>内网 <input type="url" name="lan" value="{{l}}"></label><label>外网 <input type="url" name="wan" value="{{w}}"></label><button>保存</button></form></details></article>{% endfor %}</section>
 <h2 id="store">应用商店</h2><section>{% for key,a in apps %}<article><b>{{a.name}}</b> · {{a.category}}<p>{{a.description}}</p><form action="/install/{{key}}" method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>端口 <input type="number" name="port" value="{{a.port}}" min="1" max="65535" required></label><button>部署</button></form></article>{% endfor %}</section></html>
