@@ -6,7 +6,12 @@ services:
     environment:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
       LAN_HOST: ${LAN_HOST:?Set LAN_HOST to NAS LAN address}
+      UPDATE_WEBHOOK: ${UPDATE_WEBHOOK:-}
+      TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      CHECK_INTERVAL_SECONDS: ${CHECK_INTERVAL_SECONDS:-86400}
     volumes:
+      - ./fn-sources:/app/fn-sources:ro
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data:/data
       - ./catalog:/app/catalog:ro
