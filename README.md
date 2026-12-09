@@ -7,5 +7,8 @@
 ## 镜像
 推送 main 或 v 开头的标签会触发 Actions 构建 AMD64、ARM64 镜像并发布到 GHCR。仓库需启用 Actions 并允许写入 Packages。main 分支镜像标签为 main。使用预构建镜像时将 compose.yaml 的 build 改为 image: ghcr.io/edcv593/docker-manger:main，并保留 catalog 目录。
 
-## 当前范围
-包含实例发现、地址维护和本地模板部署。商店通过 catalog/<id>/app.json 和 compose.yaml 维护。模板中的绑定路径必须由 Docker 宿主机提供。尚未实现飞牛模板导入、更新检测、通知及自动升级。
+## 更新和通知
+每个实例可以手动检查其当前镜像标签。仅面板部署并保存 Compose 配置的项目可重建，默认手动更新。选择自动后，定时检查发现新版会先拉取再重建，使用 compose up --wait 检查启动。锁定模式禁止升级。固定标签不会自动跨版本。通知通过 Compose 环境变量 UPDATE_WEBHOOK 或 TELEGRAM_TOKEN 与 TELEGRAM_CHAT_ID 配置。定时线程从首次访问面板后开始，默认间隔一天，CHECK_INTERVAL_SECONDS 最低 900 秒。当前使用单 Gunicorn worker。一次更新会重建整个受管项目，首版建议仅启用单服务模板。
+
+## 飞牛来源
+将受信的应用源码放到 fn-sources/<id>/，目录需包含 manifest 和 app/docker/docker-compose.yaml。当前支持可移植、单服务、单端口且无绑定卷的模板，供初次部署验证。原生 FPK、系统脚本和平台专用路径不在这一版的导入范围内。自有模板仍放 catalog/；持久化宿主机挂载需使用绝对路径。

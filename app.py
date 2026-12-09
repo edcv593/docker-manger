@@ -2,7 +2,7 @@ import hmac
 import json
 import os
 import sqlite3
-import subprocess
+import yaml
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -10,18 +10,27 @@ import docker
 from flask import Flask, abort, redirect, render_template, request, session
 
 app = Flask(__name__)
-data = Path("/data")
+data = Path(os.getenv("DATA_DIR", "/data"))
 data.mkdir(exist_ok=True)
 app.secret_key = os.urandom(32)
 app.config["SESSION_COOKIE_SAMESITE"] = "Strict"
 password = os.environ["ADMIN_PASSWORD"]
 if not password:
     raise RuntimeError("ADMIN_PASSWORD is required")
-catalog = Path("/app/catalog")
+catalog = Path(os.getenv("CATALOG_DIR", "/app/catalog"))
+fn_sources = Path(os.getenv("FN_SOURCES_DIR", "/app/fn-sources"))
+
+
+class Connection(sqlite3.Connection):
+    def __exit__(self, *exc):
+        try:
+            return super().__exit__(*exc)
+        finally:
+            self.close()
 
 
 def db():
-    conn = sqlite3.connect(data / "center.sqlite")
+    conn = sqlite3.connect(data / "center.sqlite", factory=Connection)
     conn.execute("CREATE TABLE IF NOT EXISTS links (name TEXT PRIMARY KEY, lan TEXT, wan TEXT)")
     return conn
 
@@ -66,8 +75,12 @@ def home():
             rows.append((c.name, c.status, lan, wan, lan if local else wan))
     finally:
         client.close()
-    apps = [(p.parent.name, json.loads(p.read_text())) for p in sorted(catalog.glob("*/app.json"))]
-    return render_template("index.html", rows=sorted(rows), apps=apps)
+    apps = [(p.parent.name, json.loads(p.read_text(encoding="utf-8"))) for p in sorted(catalog.glob("*/app.json"))]
+    apps.extend((k,v[0]) for k,v in portable_sources(fn_sources).items() if not (catalog/k).exists())
+    with status_db() as conn:
+        checks = {r[0]: r[1:] for r in conn.execute("SELECT name,state,detail FROM checks")}
+        policies = dict(conn.execute("SELECT name,mode FROM policies"))
+    return render_template("index.html", rows=sorted(rows), apps=apps, checks=checks, policies=policies)
 
 
 @app.post("/links")
@@ -82,13 +95,155 @@ def save_links():
 @app.post("/install/<key>")
 def install(key):
     folder = catalog / key
-    if folder.parent != catalog or key.startswith(".") or not (folder / "app.json").is_file():
+    imported = portable_sources(fn_sources).get(key)
+    if folder.parent != catalog or key.startswith(".") or not ((folder / "app.json").is_file() or imported):
         abort(404)
     port = request.form["port"]
     if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
         abort(400)
-    result = subprocess.run(["docker","compose","-p","center-"+key,"-f",str(folder/"compose.yaml"),"up","-d"],
-                            env={**os.environ, "APP_PORT": port}, capture_output=True, text=True, timeout=300)
-    if result.returncode:
-        return result.stderr[-2000:], 502, {"Content-Type":"text/plain; charset=utf-8"}
+    with operations, status_db() as conn:
+        project = "center-" + key
+        spec = (folder / "compose.yaml").read_text(encoding="utf-8") if (folder / "app.json").is_file() else imported[1]
+        existing = conn.execute("SELECT 1 FROM managed WHERE project=?", (project,)).fetchone()
+        if existing:
+            abort(409)
+        client = docker.from_env()
+        try:
+            if client.containers.list(all=True, filters={"label":"com.docker.compose.project="+project}):
+                abort(409)
+        finally:
+            client.close()
+        deploy(project, int(port), spec, pull=False)
+        conn.execute("INSERT INTO managed VALUES(?,?,?)",(project,int(port),spec))
     return redirect("/")
+import threading
+import time
+from urllib.request import Request, urlopen
+from sources import portable_sources
+from updates import check, cli
+
+operations = threading.Lock()
+worker_started = False
+worker_lock = threading.Lock()
+
+
+def status_db():
+    conn = db()
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS managed(project TEXT PRIMARY KEY, port INTEGER, spec TEXT);
+    CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS checks(name TEXT PRIMARY KEY, state TEXT, detail TEXT, successful INTEGER, notified TEXT);
+    """)
+    return conn
+
+
+def managed_project(conn, container):
+    project = container.labels.get("com.docker.compose.project", "")
+    return conn.execute("SELECT project,port,spec FROM managed WHERE project=?", (project,)).fetchone()
+
+
+def deploy(project, port, spec, pull):
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        file = Path(tmp) / "compose.yaml"
+        file.write_text(spec, encoding="utf-8")
+        args = ["compose", "-p", project, "-f", str(file)]
+        if pull:
+            cli(args + ["pull"], port=port, timeout=300)
+        cli(args + ["up", "-d", "--wait", "--wait-timeout", "90"], port=port, timeout=300)
+
+
+def notify(message):
+    endpoints = []
+    if os.getenv("UPDATE_WEBHOOK"):
+        endpoints.append((os.environ["UPDATE_WEBHOOK"], {"text": message}))
+    if os.getenv("TELEGRAM_TOKEN") and os.getenv("TELEGRAM_CHAT_ID"):
+        endpoints.append(("https://api.telegram.org/bot" + os.environ["TELEGRAM_TOKEN"] + "/sendMessage",
+                          {"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": message}))
+    for url, payload in endpoints:
+        req = Request(url, data=json.dumps(payload).encode(), headers={"Content-Type":"application/json"})
+        with urlopen(req, timeout=10) as response:
+            response.read(1024)
+    return bool(endpoints)
+
+
+def inspect_one(conn, container, action):
+    name = container.name
+    managed = managed_project(conn, container)
+    mode = conn.execute("SELECT mode FROM policies WHERE name=?", (name,)).fetchone()
+    mode = mode[0] if mode else "manual"
+    if managed and len(yaml.safe_load(managed[2])["services"]) != 1:
+        managed = None
+    if action == "upgrade" and (not managed or mode == "locked"):
+        abort(409, "仅可升级已受管且未锁定的单服务项目")
+    previous = conn.execute("SELECT successful,notified FROM checks WHERE name=?", (name,)).fetchone() or (0, "")
+    successful, notified = previous
+    detail = ""
+    try:
+        state, digest = check(container)
+        successful = int(time.time())
+        if state == "有更新" and managed and (action == "upgrade" or action == "scheduled" and mode == "auto"):
+            state = "更新失败"
+            deploy(*managed, pull=True)
+            state = "更新完成"
+        event = state + digest
+        if state in ("有更新", "更新完成") and event != notified:
+            if notify(name + "：" + state):
+                notified = event
+    except Exception as error:
+        if not locals().get("state"):
+            state = "检查失败"
+        detail = str(error)[:500] if isinstance(error, (RuntimeError, ValueError)) else type(error).__name__
+        if state == "更新失败":
+            try:
+                notify(name + "：更新失败")
+            except Exception:
+                pass
+    conn.execute("INSERT OR REPLACE INTO checks VALUES(?,?,?,?,?)", (name,state,detail,successful,notified))
+    conn.commit()
+
+
+@app.post("/updates/<action>")
+def update_action(action):
+    if action not in {"policy", "check", "upgrade"}:
+        abort(404)
+    client = docker.from_env()
+    try:
+        with operations, status_db() as conn:
+            c = client.containers.get(request.form["name"])
+            if action == "policy":
+                mode = request.form["mode"]
+                if mode not in {"locked", "manual", "auto"} or mode == "auto" and not managed_project(conn,c):
+                    abort(400)
+                conn.execute("INSERT OR REPLACE INTO policies VALUES(?,?)",(c.name,mode))
+            else:
+                inspect_one(conn,c,action)
+    finally:
+        client.close()
+    return redirect("/")
+
+
+def schedule():
+    interval = max(900, int(os.getenv("CHECK_INTERVAL_SECONDS", "86400")))
+    while True:
+        time.sleep(interval)
+        client = None
+        try:
+            client = docker.from_env()
+            for c in client.containers.list(all=True):
+                with operations, status_db() as conn:
+                    inspect_one(conn,c,"scheduled")
+        except Exception:
+            app.logger.warning("定时检查未完成")
+        finally:
+            if client:
+                client.close()
+
+
+@app.before_request
+def start_scheduler():
+    global worker_started
+    with worker_lock:
+        if not worker_started:
+            threading.Thread(target=schedule, daemon=True).start()
+            worker_started = True

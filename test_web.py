@@ -1,0 +1,50 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+sandbox = tempfile.TemporaryDirectory()
+os.environ.update(DATA_DIR=sandbox.name, ADMIN_PASSWORD="test-only", LAN_HOST="localhost",
+                  CATALOG_DIR=str(Path(__file__).parent / "catalog"),
+                  FN_SOURCES_DIR=str(Path(sandbox.name) / "fn"))
+import app as center
+
+
+class WebFlow(unittest.TestCase):
+    def test_paths(self):
+        center.worker_started = True
+        client = center.app.test_client()
+        auth = {"Authorization":"Basic YWRtaW46dGVzdC1vbmx5"}
+        self.assertEqual(client.get("/").status_code,401)
+        with patch("app.docker.from_env") as engine, patch("app.deploy") as deploy:
+            engine.return_value.containers.list.return_value = []
+            self.assertEqual(client.get("/", headers=auth).status_code,200)
+            with client.session_transaction() as s:
+                token = s["csrf"]
+            path = "/install/whoami"
+            self.assertEqual(client.post(path,headers=auth,data={"port":"19000"}).status_code,403)
+            fields = {"csrf":token,"port":"19000"}
+            self.assertEqual(client.post(path,headers=auth,data=fields).status_code,302)
+            self.assertEqual(client.post(path,headers=auth,data=fields).status_code,409)
+            deploy.assert_called_once()
+            c = MagicMock()
+            c.name = "whoami"
+            c.labels = {"com.docker.compose.project":"center-whoami"}
+            engine.return_value.containers.get.return_value = c
+            fields.update(name="whoami",mode="auto")
+            self.assertEqual(client.post("/updates/policy",headers=auth,data=fields).status_code,302)
+            with center.status_db() as conn, patch("app.check", return_value=("有更新","abc")):
+                center.inspect_one(conn,c,"scheduled")
+                self.assertEqual(deploy.call_count,2)
+                self.assertEqual(conn.execute("select state from checks").fetchone()[0],"更新完成")
+
+    def test_fn_import(self):
+        path = center.fn_sources / "demo"
+        (path / "app/docker").mkdir(parents=True,exist_ok=True)
+        (path / "manifest").write_text("display_name=demo")
+        file = path / "app/docker/docker-compose.yaml"
+        file.write_text('services: {web: {image: "demo:1", ports: ["8000:80"]}}')
+        self.assertIn("fn-demo",center.portable_sources(center.fn_sources))
+        file.write_text('services: {web: {image: demo, privileged: true}}')
+        self.assertEqual(center.portable_sources(center.fn_sources),{})
