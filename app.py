@@ -66,13 +66,21 @@ def home():
         links = {n: (l, w) for n, l, w in conn.execute("SELECT * FROM links")}
     client = docker.from_env()
     rows = []
+    projects = {}
     try:
         for c in client.containers.list(all=True):
             ports = c.attrs["NetworkSettings"].get("Ports") or {}
             web = [v[0]["HostPort"] for k, v in ports.items() if v and k in {"80/tcp","8080/tcp","8096/tcp","3000/tcp"}]
             lan, wan = links.get(c.name, ("", ""))
             lan = lan or (f"http://{lan_host}:{web[0]}" if len(web) == 1 else "")
-            rows.append((c.name, c.status, lan, wan, lan if local else wan))
+            entry = lan if local else wan
+            rows.append((c.name, c.status, lan, wan, entry))
+            project = c.labels.get("com.docker.compose.project", "")
+            if project.startswith("center-"):
+                key = project.removeprefix("center-")
+                projects.setdefault(key, "")
+                if c.status == "running" and entry:
+                    projects[key] = entry
     finally:
         client.close()
     apps = [(p.parent.name, json.loads(p.read_text(encoding="utf-8"))) for p in sorted(catalog.glob("*/app.json"))]
@@ -80,7 +88,9 @@ def home():
     with status_db() as conn:
         checks = {r[0]: r[1:] for r in conn.execute("SELECT name,state,detail FROM checks")}
         policies = dict(conn.execute("SELECT name,mode FROM policies"))
-    return render_template("index.html", rows=sorted(rows), apps=apps, checks=checks, policies=policies)
+        for (project,) in conn.execute("SELECT project FROM managed"):
+            projects.setdefault(project.removeprefix("center-"), "")
+    return render_template("index.html", projects=projects, rows=sorted(rows), apps=apps, checks=checks, policies=policies)
 
 
 @app.post("/links")
