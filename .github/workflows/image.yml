@@ -12,6 +12,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install Flask==3.1.2 docker==7.1.0 PyYAML==6.0.2
+      - run: python -m unittest discover -v
+      - name: Run built image against the runner Docker engine
+        shell: bash
+        run: |
+          set -eu
+          docker build -t center-smoke .
+          docker run -d --name center-smoke -e ADMIN_PASSWORD=runner-only -e LAN_HOST=localhost -v /var/run/docker.sock:/var/run/docker.sock -p 127.0.0.1:18090:8090 center-smoke
+          trap 'docker logs center-smoke; docker rm -f center-smoke' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 2 -fsS -u admin:runner-only http://localhost:18090/ -o /tmp/center-home
+          grep -q center-smoke /tmp/center-home
+          docker exec center-smoke docker compose version
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
