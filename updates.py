@@ -6,7 +6,7 @@ import subprocess
 
 def cli(args, *, port=None, timeout=90):
     env = {k: v for k, v in os.environ.items() if k in {
-        "PATH", "HOME", "DOCKER_CONFIG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+        "APP_BIND_IP", "PATH", "HOME", "DOCKER_CONFIG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
         "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "SystemRoot"
     }}
     if port is not None:
