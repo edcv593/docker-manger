@@ -5,9 +5,10 @@ import sqlite3
 import yaml
 from pathlib import Path
 from urllib.parse import urlsplit
+from werkzeug.exceptions import HTTPException
 
 import docker
-from flask import Flask, abort, flash, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from online_store import catalog_category, catalog_index, catalog_metadata, configured_spec, configured_stack, fetch_template
 
 app = Flask(__name__)
@@ -37,6 +38,22 @@ def db():
     conn = sqlite3.connect(data / "center.sqlite", factory=Connection)
     conn.execute("CREATE TABLE IF NOT EXISTS links (name TEXT PRIMARY KEY, lan TEXT, wan TEXT)")
     return conn
+
+
+@app.errorhandler(HTTPException)
+def action_http_error(error):
+    if request.headers.get("X-Requested-With") != "XMLHttpRequest":
+        return error
+    messages = {
+        400: "请检查填写的内容后重试。",
+        403: "会话已失效，请刷新页面后重试。",
+        404: "没有找到对应的项目或备份。",
+        409: "当前状态不允许此操作，请检查项目是否已安装或锁定。",
+        413: "所选备份包超过上传大小限制。",
+    }
+    default = type(error).description
+    message = error.description if error.code in (400,409) and error.description != default else messages.get(error.code)
+    return jsonify(message=message or "服务未能完成操作，请稍后重试。"), error.code
 
 
 @app.before_request
@@ -152,6 +169,7 @@ def save_links():
     with db() as conn:
         conn.execute("INSERT OR REPLACE INTO links VALUES(?,?,?)",
                      (name, safe_link(request.form["lan"]), safe_link(request.form["wan"])))
+    flash("访问地址已保存。", "success")
     return redirect("/")
 
 
@@ -246,9 +264,13 @@ def install(key):
                 abort(409)
         finally:
             client.close()
-        deploy(project, int(port), spec, pull=False)
+        try:
+            deploy(project, int(port), spec, pull=False)
+        except (RuntimeError, OSError):
+            abort(409, "部署未完成。请检查端口是否占用、镜像是否可拉取，以及容器工作台的状态。")
         conn.execute("INSERT INTO managed VALUES(?,?,?)",(project,int(port),spec))
-    return redirect("/")
+    flash("应用安装完成。可以从商店打开。", "success")
+    return redirect("/#store")
 import threading
 import time
 from urllib.request import Request, urlopen
@@ -347,6 +369,7 @@ def inspect_one(conn, container, action):
                 pass
     conn.execute("INSERT OR REPLACE INTO checks VALUES(?,?,?,?,?)", (name,state,detail,successful,notified))
     conn.commit()
+    return state
 
 
 @app.post("/updates/<action>")
@@ -362,8 +385,10 @@ def update_action(action):
                 if mode not in {"locked", "manual", "auto"} or mode == "auto" and not managed_project(conn,c):
                     abort(400)
                 conn.execute("INSERT OR REPLACE INTO policies VALUES(?,?)",(c.name,mode))
+                flash("镜像更新策略已保存。", "success")
             else:
-                inspect_one(conn,c,action)
+                state = inspect_one(conn,c,action)
+                flash(state, "error" if "失败" in state else "success")
     finally:
         client.close()
     return redirect("/")
@@ -559,6 +584,12 @@ def restore_backup(conn, engine, managed, key):
     return state
 
 
+def feedback_tone(message):
+    if any(fragment in message for fragment in ("失败","无效","不支持","没有","请先","锁定")):
+        return "error"
+    return "success"
+
+
 @app.post("/backups/<action>")
 def project_backup_action(action):
     if action not in {"policy", "plan", "create", "restore", "import"}:
@@ -613,7 +644,7 @@ def project_backup_action(action):
             set_backup_state(conn, project, message)
         finally:
             engine.close()
-    flash(message)
+    flash(message, feedback_tone(message))
     return redirect("/#workbench")
 
 
@@ -727,7 +758,7 @@ def project_action(action):
     try:
         with operations, status_db() as conn:
             message = stack_action(conn, engine, request.form["project"], action, request.form)
-        flash(message)
+        flash(message, feedback_tone(message))
     finally:
         engine.close()
     return redirect("/#workbench")
