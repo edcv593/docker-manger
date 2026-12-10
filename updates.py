@@ -36,8 +36,8 @@ def config_digest(manifest, image):
     return matches.pop()
 
 
-def check(container):
-    ref = container.attrs["Config"]["Image"]
+def check(container, reference=None):
+    ref = reference or container.attrs["Config"]["Image"]
     if ref.startswith("sha256:") or "@" in ref:
         return "固定摘要", ""
     image = container.image
