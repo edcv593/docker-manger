@@ -191,6 +191,7 @@ def normalize_stack(source, name, spec):
         service["volumes"] = [m for m in (service.get("volumes") or []) if m not in persistent]
         form, normalized = normalize(source, key, {"services": {key: service}})
         form["mounts"] = form.get("mounts", [])
+        form["image"] = normalized["image"]
         fields[key] = form
         if persistent:
             normalized["volumes"] = persistent
@@ -225,6 +226,13 @@ def configured_stack(meta, spec, form, first_port, bind_ip):
         service = spec["services"][key]
         configured = yaml.safe_load(configured_spec(fields, service, values, first_port, bind_ip))["services"]["web"]
         configured.pop("ports")
+        tag = form.get(key + "_image_tag", "").strip()
+        if tag:
+            image = service["image"]
+            if "@" in image or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
+                raise ValueError("镜像标签无效")
+            repository = image.rsplit(":", 1)[0] if ":" in image.rsplit("/", 1)[-1] else image
+            configured["image"] = repository + ":" + tag
         if fields["mounts"] and service.get("volumes"):
             configured["volumes"] = service["volumes"] + configured["volumes"]
         spec["services"][key] = configured

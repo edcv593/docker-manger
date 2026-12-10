@@ -103,7 +103,8 @@ services:
 volumes:
   state: {}
 """))
-        stack = yaml.safe_load(configured_stack(meta, template, {"web_env_DEMO":"hello"},19100,"127.0.0.1"))
+        stack = yaml.safe_load(configured_stack(meta, template, {"web_env_DEMO":"hello","web_image_tag":"1.28-alpine"},19100,"127.0.0.1"))
+        self.assertEqual(stack["services"]["web"]["image"], "nginx:1.28-alpine")
         self.assertEqual(stack["services"]["web"]["depends_on"], ["backend"])
         self.assertEqual(stack["services"]["web"]["ports"], ["127.0.0.1:19100:80"])
         self.assertEqual(stack["services"]["web"]["environment"], {"DEMO":"hello"})

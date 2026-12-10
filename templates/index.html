@@ -27,6 +27,7 @@ img.icon{object-fit:contain;padding:5px}</style></head><body>
 {% if a.stack %}
 {% for endpoint in a.endpoints %}{% if not loop.first %}<label>{{endpoint.service}} · 容器端口 {{endpoint.target}}<input name="port_{{loop.index0}}" type="number" min="1" max="65535" value="{{endpoint.port}}" required></label>{% else %}<p class="meta">{{endpoint.service}} · 容器端口 {{endpoint.target}}</p>{% endif %}{% endfor %}
 {% for service, fields in a.stack.items() %}<h3>{{service}}</h3>
+{% if fields.image and '@' not in fields.image %}<p class="meta">{{fields.image}}</p><label>覆盖镜像标签<input name="{{service}}_image_tag" placeholder="留空沿用模板版本"></label>{% endif %}
 {% for mount in fields.mounts %}<label>宿主机数据目录 → {{mount.target}}<input name="{{service}}_mount_{{loop.index0}}" required></label>{% endfor %}
 {% for env,value in fields.env.items() %}<label>{{env}}<input name="{{service}}_env_{{env}}" value="{{value}}"></label>{% endfor %}
 {% endfor %}{% endif %}<button class="primary">确认部署</button></form></dialog>{% endfor %}
