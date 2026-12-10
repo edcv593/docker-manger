@@ -188,3 +188,80 @@ def apply_snapshot(engine, folder, meta, db):
     database = meta["database"]
     if database:
         transfer(mysql_args(db, "restore", database["name"]), folder / database["file"], False)
+
+
+def bundle_signature(secret, project, manifest_digest):
+    import hmac
+    return hmac.digest(secret, f"v1\n{project}\n{manifest_digest}".encode(), "sha256").hex()
+
+
+def export_bundle(root, key, project, secret, output):
+    import tarfile
+
+    if not re.fullmatch(r"[a-f0-9]{32}", key):
+        raise ValueError("快照编号无效")
+    folder = root / key
+    manifest = folder / "manifest.json"
+    meta = json.loads(manifest.read_text(encoding="utf-8"))
+    digest = checksum(manifest)
+    payload = json.dumps({"project": project, "signature": bundle_signature(secret, project, digest)}).encode()
+    from io import BytesIO
+    with tarfile.open(fileobj=output, mode="w|") as bundle:
+        header = tarfile.TarInfo("bundle.json")
+        header.size = len(payload)
+        header.mode = 0o600
+        bundle.addfile(header, BytesIO(payload))
+        bundle.add(manifest, arcname="manifest.json", recursive=False)
+        for item in meta["mounts"] + ([meta["database"]] if meta["database"] else []):
+            name = item["file"]
+            if not re.fullmatch(r"(mount-[0-9]+\.tar\.gz|database\.sql)", name):
+                raise ValueError("归档文件名无效")
+            bundle.add(folder / name, arcname=name, recursive=False)
+
+
+def stage_bundle(root, project, secret, stream, max_bytes):
+    import hmac
+    import shutil
+    import tarfile
+
+    key = uuid.uuid4().hex
+    draft = root / (key + ".partial")
+    draft.mkdir(mode=0o700)
+    names = set()
+    total = 0
+    moved = False
+    try:
+        with tarfile.open(fileobj=stream, mode="r|") as bundle:
+            for entry in bundle:
+                name = entry.name
+                total += entry.size
+                if (not entry.isfile() or name in names or len(names) >= 1024 or
+                    not re.fullmatch(r"(bundle\.json|manifest\.json|mount-[0-9]+\.tar\.gz|database\.sql)", name)):
+                    raise ValueError("备份包包含不受支持的文件")
+                if total > max_bytes or (name.endswith(".json") and entry.size > 1048576):
+                    raise ValueError("备份包超过大小限制")
+                names.add(name)
+                with bundle.extractfile(entry) as source, (draft / name).open("xb") as dest:
+                    shutil.copyfileobj(source, dest, length=1048576)
+                (draft / name).chmod(0o600)
+        if not {"bundle.json", "manifest.json"} <= names:
+            raise ValueError("备份包缺少校验清单")
+        header = json.loads((draft / "bundle.json").read_text(encoding="utf-8"))
+        digest = checksum(draft / "manifest.json")
+        if header.get("project") != project or not hmac.compare_digest(
+            str(header.get("signature", "")), bundle_signature(secret, project, digest)
+        ):
+            raise ValueError("备份包签名无效或不属于此项目")
+        meta = json.loads((draft / "manifest.json").read_text(encoding="utf-8"))
+        files = meta["mounts"] + ([meta["database"]] if meta["database"] else [])
+        if names != {"bundle.json", "manifest.json"} | {entry["file"] for entry in files}:
+            raise ValueError("备份包文件与清单不符")
+        if any(checksum(draft / entry["file"]) != entry["sha256"] for entry in files):
+            raise ValueError("备份包文件校验失败")
+        (draft / "bundle.json").unlink()
+        draft.rename(root / key)
+        moved = True
+        return key
+    finally:
+        if not moved:
+            shutil.rmtree(draft)
