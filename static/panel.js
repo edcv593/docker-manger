@@ -83,7 +83,6 @@ function render() {
     if (section.hidden) continue;
     const search = byId("search").value.trim().toLocaleLowerCase();
     const category = byId("category").value;
-    const source = byId("store-source").value;
     if (view === "store") {
       for (const tab of section.querySelectorAll("[data-category-choice]")) {
         tab.setAttribute("aria-pressed", String(tab.dataset.categoryChoice === category));
@@ -93,7 +92,6 @@ function render() {
     const matches = cards.filter(card => {
       if (!card.textContent.toLocaleLowerCase().includes(search)) return false;
       return view !== "store" || (
-        (!source || card.dataset.source === source) &&
         (!category || JSON.parse(card.dataset.category).includes(category))
       );
     });
@@ -155,7 +153,7 @@ async function submit(event) {
   const path = address.pathname;
   let dialog = form.closest("dialog");
   const current = activeView();
-  const filters = Object.fromEntries(["search", "category", "store-source"].map(id => [id, byId(id).value]));
+  const filters = Object.fromEntries(["search", "category"].map(id => [id, byId(id).value]));
   if (!await confirmAction(path)) {
     busy = false;
     return;
@@ -250,7 +248,7 @@ document.addEventListener("input", event => {
   }
 });
 document.addEventListener("change", event => {
-  if (["category","store-source"].includes(event.target.id)) {
+  if (event.target.id === "category") {
     storePage = 1;
     render();
   }
