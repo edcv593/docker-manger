@@ -214,3 +214,23 @@ volumes:
             backup.assert_called_once()
         with center.status_db() as conn:
             self.assertEqual(conn.execute("SELECT next_run FROM backup_plans WHERE project=?",(project,)).fetchone()[0],86501)
+
+    def test_fnos_public_template(self):
+        from io import BytesIO
+        from online_store import fetch_template, configured_spec
+        import yaml
+        recipe = b"""services:
+  actual-budget:
+    image: ${DOCKER_MIRROR}docker.io/actualbudget/actual-server:${VERSION}
+    ports: ["${TRIM_SERVICE_PORT}:5006"]
+    volumes: ["${TRIM_PKGVAR:?}/data:/data"]
+    environment: {TZ: Asia/Shanghai}
+"""
+        path = "apps/actual-budget/fnos/docker/docker-compose.yaml"
+        with patch("online_store.urlopen", return_value=BytesIO(recipe)):
+            meta, service = fetch_template("fnos", path, "26.12.0")
+        self.assertEqual(service["image"], "docker.io/actualbudget/actual-server:26.12.0")
+        compose = yaml.safe_load(configured_spec(meta,service,{"mount_0":"/opt/actual-data"},18185,"127.0.0.1"))
+        web = compose["services"]["web"]
+        self.assertEqual(web["ports"],["127.0.0.1:18185:5006"])
+        self.assertEqual(web["volumes"][0]["source"],"/opt/actual-data")

@@ -9,7 +9,7 @@ from werkzeug.exceptions import HTTPException
 
 import docker
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
-from online_store import catalog_category, catalog_index, catalog_metadata, configured_spec, configured_stack, fetch_template
+from online_store import catalog_category, catalog_index, catalog_metadata, configured_spec, configured_stack, fetch_template, fnos_catalog
 
 app = Flask(__name__)
 BACKUP_BUNDLE_LIMIT = int(os.getenv("BACKUP_UPLOAD_LIMIT_BYTES", str(1024**3)))
@@ -214,19 +214,45 @@ def sync_online_catalogs():
     return redirect("/#store")
 
 
+@app.post("/store/sync-fnos")
+def sync_fnos_catalog():
+    try:
+        listings, metadata = fnos_catalog()
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        flash(f"飞牛社区源同步失败：{error}", "error")
+        return redirect("/#store")
+    with status_db() as conn:
+        conn.execute("DELETE FROM store_index WHERE source='fnos'")
+        conn.executemany("INSERT INTO store_index VALUES('fnos',?,?)",
+                         ((name,json.dumps(paths)) for name,paths in listings.items()))
+        conn.executemany("INSERT OR REPLACE INTO store_metadata VALUES('fnos',?,?)",
+                         ((name,json.dumps(meta)) for name,meta in metadata.items()))
+    flash(f"已同步 {len(listings)} 个飞牛社区 Docker 应用", "success")
+    return redirect("/#store")
+
+
 @app.post("/store/import")
 def import_online_template():
     source = request.form.get("source", "")
     path = request.form.get("path", "")
     try:
-        meta, service = fetch_template(source, path)
+        if source == "fnos":
+            with status_db() as conn:
+                candidates = conn.execute("""SELECT i.paths,m.meta FROM store_index i
+                                            JOIN store_metadata m USING(source,name)
+                                            WHERE i.source='fnos'""")
+                version = next((json.loads(meta).get("version") for paths,meta in candidates
+                                if path in json.loads(paths)), None)
+            meta, service = fetch_template(source, path, version)
+        else:
+            meta, service = fetch_template(source, path)
     except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as error:
         flash(str(error), "error")
         return redirect("/#store")
     key = source + "-" + meta["name"].lower().replace("_", "-")
     with status_db() as conn:
         conn.execute("INSERT OR REPLACE INTO online_templates VALUES(?,?,?,?)",
-                     (key, "1Panel" if source == "1panel" else "CasaOS 在线",
+                     (key, {"1panel":"1Panel","casaos":"CasaOS 在线","fnos":"飞牛社区"}[source],
                       json.dumps(meta), yaml.safe_dump(service)))
     return redirect(url_for("home", configure=key, _anchor="store"))
 

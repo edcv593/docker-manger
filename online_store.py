@@ -9,11 +9,12 @@ import yaml
 REPOSITORIES = {
     "1panel": ("1Panel-dev/appstore", r"apps/([a-z0-9-]+)/[A-Za-z0-9._-]+/docker-compose.yml"),
     "casaos": ("IceWhaleTech/CasaOS-AppStore", r"Apps/([A-Za-z0-9_-]+)/docker-compose.yml"),
+    "fnos": ("conversun/fnos-apps", r"apps/([a-z0-9-]+)/fnos/docker/docker-compose.yaml"),
 }
 VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 
 
-def fetch_template(source, path):
+def fetch_template(source, path, version=None):
     if source not in REPOSITORIES:
         raise ValueError("请选择商店来源")
     repo, pattern = REPOSITORIES[source]
@@ -25,7 +26,13 @@ def fetch_template(source, path):
         text = response.read(131073)
     if len(text) > 131072:
         raise ValueError("模板超过 128 KiB")
-    return normalize_stack(source, match[1], yaml.safe_load(text))
+    template = text.decode("utf-8-sig")
+    if source == "fnos":
+        if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", version):
+            raise ValueError("请先同步飞牛社区商店，以确定镜像版本")
+        template = template.replace("${DOCKER_MIRROR}", "").replace("${VERSION}", version)
+        template = template.replace("${TRIM_PKGVAR:?}", "./data")
+    return normalize_stack(source, match[1], yaml.safe_load(template))
 
 
 def normalize(source, name, spec):
@@ -294,3 +301,35 @@ def catalog_metadata(source, listings):
 
     with ThreadPoolExecutor(max_workers=12) as executor:
         return {name: info for name, info in executor.map(read, listings.items()) if info is not None}
+
+
+def fnos_catalog():
+    """Match fnOS community store metadata to public Docker Compose recipes."""
+    import json
+
+    listings = catalog_index("fnos")
+    base = "https://raw.githubusercontent.com/conversun/fnos-apps/main/"
+    with urlopen(base + "apps.json", timeout=20) as response:
+        catalog = json.load(response)
+    categories = {
+        "media": "影音娱乐", "download": "下载", "network": "网络", "system": "系统工具",
+        "development": "开发工具", "productivity": "效率工具", "ai": "人工智能", "office": "办公",
+        "finance": "财务", "security": "安全",
+    }
+    metadata = {}
+    for item in catalog["apps"]:
+        slug = item.get("slug")
+        if item.get("app_type") != "docker" or slug not in listings:
+            continue
+        version = item.get("version", "")
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", version):
+            continue
+        category = item.get("category") or "其他"
+        icon = item.get("icon_url") or ""
+        metadata[slug] = {"title": item.get("display_name") or slug,
+                          "categories": [categories.get(category, category)],
+                          "description": str(item.get("description") or "")[:700],
+                          "icon": icon if icon.startswith(base) else "", "version": version}
+    if not metadata:
+        raise ValueError("飞牛社区源未返回可公开读取的 Docker 模板")
+    return {slug:listings[slug] for slug in metadata}, metadata
