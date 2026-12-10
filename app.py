@@ -101,7 +101,7 @@ def home():
         policies = dict(conn.execute("SELECT name,mode FROM policies"))
         for (project,) in conn.execute("SELECT project FROM managed"):
             projects.setdefault(project.removeprefix("center-"), "")
-    return render_template("index.html", projects=projects, inventory=inventory, rows=sorted(rows), apps=apps, checks=checks, policies=policies)
+    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, rows=sorted(rows), apps=apps, checks=checks, policies=policies)
 
 
 @app.post("/links")
