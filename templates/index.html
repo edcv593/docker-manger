@@ -57,6 +57,21 @@ img.icon{object-fit:contain;padding:5px}</style></head><body>
 {% for name,service in services.items() %}<label>{{name}} · {{service.image}}<input name="tag_{{name}}" placeholder="留空检查当前标签"></label>{% endfor %}
 <button class="primary" formaction="/projects/upgrade">确认更新</button></details></form>
 {% endif %}
+{% if project in backup_controls|default({}) %}
+{% set backup, snapshots = backup_controls[project] %}
+<details><summary>数据备份与恢复{% if backup[3] %} · {{backup[3]}}{% endif %}</summary>
+<form method="post" action="/backups/policy">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
+<label>MySQL / MariaDB 容器名称<input name="db_container" value="{{backup[0]}}" placeholder="可选"></label>
+<label>数据库名<input name="db_name" value="{{backup[1]}}" placeholder="可选"></label>
+<label><span><input type="checkbox" name="auto" value="yes" {% if backup[2] %}checked{% endif %}> 更新前自动备份</span></label>
+<button>保存备份设置</button></form>
+<form method="post" action="/backups/create">{{csrf()}}<input type="hidden" name="project" value="{{project}}"><button>立即备份</button></form>
+{% if snapshots %}<form method="post" action="/backups/restore">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
+<label>恢复点<select name="snapshot">{% for key,date,kind in snapshots %}<option value="{{key}}">{{date}} · {{kind}}</option>{% endfor %}</select></label>
+<label><span><input type="checkbox" name="confirm" value="yes" required> 确认用选定备份覆盖项目数据</span></label>
+<button>恢复数据</button></form>{% endif %}
+</details>
+{% endif %}
 <div class="table-scroll"><table><thead><tr><th scope="col">容器</th><th scope="col">镜像与更新</th><th scope="col">端口映射</th><th scope="col">操作</th></tr></thead><tbody>
 {% for name,state,image,bindings in containers|sort %}
 <tr><td><strong>{{name}}</strong><div class="meta">{{'运行中' if state=='running' else state}}</div></td>
