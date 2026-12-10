@@ -1,3 +1,4 @@
+from hashlib import sha256
 import hmac
 import json
 import os
@@ -12,6 +13,10 @@ from flask import Flask, abort, flash, jsonify, redirect, render_template, reque
 from online_store import catalog_category, catalog_index, catalog_metadata, configured_spec, configured_stack, fetch_template, fnos_catalog
 
 app = Flask(__name__)
+panel_revision = sha256(b"".join(
+    (Path(__file__).parent / "static" / name).read_bytes()
+    for name in ("panel.css", "panel.js")
+)).hexdigest()[:12]
 BACKUP_BUNDLE_LIMIT = int(os.getenv("BACKUP_UPLOAD_LIMIT_BYTES", str(1024**3)))
 app.config["MAX_CONTENT_LENGTH"] = BACKUP_BUNDLE_LIMIT + 1048576
 app.add_template_filter(catalog_category, "catalog_type")
@@ -88,6 +93,7 @@ def home():
         links = {n: (l, w) for n, l, w in conn.execute("SELECT * FROM links")}
     client = docker.from_env()
     rows = []
+    installed_groups = {}
     projects = {}
     inventory = {}
     try:
@@ -103,6 +109,11 @@ def home():
             entry = lan if local else wan
             rows.append((c.name, c.status, lan, wan, entry))
             image = c.attrs.get("Config", {}).get("Image", "")
+            service = c.labels.get("com.docker.compose.service") or c.name
+            installed_groups.setdefault((project, project or c.name), []).append({
+                "name": c.name, "service": service, "state": c.status,
+                "url": entry, "image": image,
+            })
             bindings = [
                 (binding.get("HostIp", ""), binding["HostPort"], target)
                 for target, published in ports.items()
@@ -156,11 +167,24 @@ def home():
         categories = meta.get("categories") or [app_info["category"]]
         app_info.update(title=meta.get("title") or app_info["name"], categories=categories,
                         icon=meta.get("icon"), description=meta.get("description") or app_info["description"])
-    categories = sorted({category for _,info in apps for category in info["categories"]} |
-                        {category for _,name,_,meta in listings
-                         for category in (meta.get("categories") or ["未分类"])})
+    catalog_apps = {**official, **dict(apps)}
+    apps, listings, categories = browse_catalog(apps, listings, projects, request.args.get("configure"))
 
-    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
+    container_ids = {name: index for index, (name, *_) in enumerate(sorted(rows), start=1)}
+    installed = []
+    for (project, key), services in sorted(installed_groups.items()):
+        services.sort(key=lambda item: (not item["url"], item["service"], item["name"]))
+        app_key = key.removeprefix("center-")
+        meta = catalog_apps.get(app_key, {})
+        default_title = "Docker Manger" if project.startswith("docker-manger-") else app_key.removeprefix("1panel-").replace("-", " ").title()
+        installed.append({
+            "key": key, "title": meta.get("title") or meta.get("name") or default_title,
+            "icon": meta.get("icon"), "services": services,
+            "running": sum(item["state"] == "running" for item in services),
+            "updates": sum(checks.get(item["name"], ("",))[0] == "有更新" for item in services),
+            "url": next((item["url"] for item in services if item["state"] == "running" and item["url"]), ""),
+        })
+    return render_template("index.html", installed=installed, container_ids=container_ids, panel_revision=panel_revision, bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
 
 
 @app.post("/links")
@@ -171,6 +195,68 @@ def save_links():
                      (name, safe_link(request.form["lan"]), safe_link(request.form["wan"])))
     flash("访问地址已保存。", "success")
     return redirect("/")
+
+
+STORE_CATEGORIES = {
+    "影音娱乐": ("影音", "media", "video", "music", "entertainment", "photo", "相册"),
+    "下载工具": ("下载", "download", "torrent", "云盘", "存储", "storage", "file"),
+    "网络服务": ("网络", "network", "proxy", "vpn", "监控", "安全", "security"),
+    "开发工具": ("开发", "development", "developer", "数据库", "database"),
+    "效率办公": ("效率", "办公", "office", "productivity", "财务", "finance", "笔记"),
+    "人工智能": ("人工智能", "ai", "llm"),
+    "系统工具": ("系统", "system", "utility", "utilities", "实用", "备份", "backup"),
+}
+
+
+def store_category(name, categories):
+    for label, aliases in STORE_CATEGORIES.items():
+        for category in categories:
+            term = category.casefold().strip()
+            if any(term == alias or (not alias.isascii() and alias in term) for alias in aliases):
+                return label
+    fallback = catalog_category(name)
+    for label, aliases in STORE_CATEGORIES.items():
+        if any(not alias.isascii() and alias in fallback for alias in aliases):
+            return label
+    return "其他应用"
+
+
+def browse_catalog(apps, listings, installed, configure):
+    """Choose one deployable entry per normalized app slug."""
+    sources = {"fnos": 0, "1panel": 1, "casaos": 2}
+    chosen = {}
+    for key, meta in apps:
+        slug = key
+        for prefix in ("fnos-", "1panel-", "casaos-", "fn-", "casa-"):
+            if key.startswith(prefix):
+                slug = key.removeprefix(prefix)
+                break
+        identity = "".join(char for char in slug.casefold() if char.isalnum())
+        rank = (key != configure, key not in installed, 0)
+        chosen.setdefault(identity, (rank, (key, meta), None))
+        if rank < chosen[identity][0]:
+            chosen[identity] = (rank, (key, meta), None)
+    for source, name, paths, meta in listings:
+        identity = "".join(char for char in name.casefold() if char.isalnum())
+        key = source + "-" + name.lower().replace("_", "-")
+        rank = (key != configure, key not in installed, 1 + sources[source])
+        if identity not in chosen or rank < chosen[identity][0]:
+            chosen[identity] = (rank, None, (source, name, paths, meta))
+
+    visible_apps = []
+    visible_listings = []
+    categories = set()
+    for _, app, listing in chosen.values():
+        if app:
+            key, meta = app
+            category = store_category(key, meta["categories"])
+            visible_apps.append((key, {**meta, "categories": [category]}))
+        else:
+            source, name, paths, meta = listing
+            category = store_category(name, meta.get("categories") or [])
+            visible_listings.append((source, name, paths, {**meta, "categories": [category]}))
+        categories.add(category)
+    return visible_apps, visible_listings, [label for label in (*STORE_CATEGORIES, "其他应用") if label in categories]
 
 
 def store_entries():

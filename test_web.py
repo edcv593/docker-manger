@@ -129,7 +129,8 @@ volumes:
             self.assertIn("Apps/Hugo/docker-compose.yml",page)
             self.assertIn("官方简介",page)
             self.assertIn("https://example.com/icon.svg",page)
-            self.assertIn("Developer",page)
+            self.assertIn("开发工具",page)
+        self.assertNotIn('id="store-source"', page)
 
     def test_stack_update_and_rollback(self):
         import yaml
@@ -214,6 +215,18 @@ volumes:
             backup.assert_called_once()
         with center.status_db() as conn:
             self.assertEqual(conn.execute("SELECT next_run FROM backup_plans WHERE project=?",(project,)).fetchone()[0],86501)
+
+    def test_catalog_deduplicates_sources_and_prefers_installed(self):
+        apps = [("casaos-jellyfin", {"categories": ["media"]})]
+        listings = [
+            ("fnos", "jelly-fin", ["fnos-path"], {"categories": ["media"]}),
+            ("1panel", "JellyFin", ["1panel-path"], {"categories": ["影音"]}),
+            ("casaos", "emby", ["emby-path"], {"categories": ["media"]}),
+        ]
+        ready, remote, categories = center.browse_catalog(apps, listings, {"casaos-jellyfin": ""}, None)
+        self.assertEqual([key for key, _ in ready], ["casaos-jellyfin"])
+        self.assertEqual([name for _, name, _, _ in remote], ["emby"])
+        self.assertEqual(categories, ["影音娱乐"])
 
     def test_fnos_public_template(self):
         from io import BytesIO

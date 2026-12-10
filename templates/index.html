@@ -1,18 +1,57 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Docker Manger · 应用中心</title>
-<link rel="stylesheet" href="{{url_for('static',filename='panel.css')}}"></head><body>
+<link rel="stylesheet" href="{{url_for('static',filename='panel.css', v=panel_revision)}}"></head><body>
 {% macro csrf() %}<input type="hidden" name="csrf" value="{{session.csrf}}">{% endmacro %}
-<div class="shell"><aside><div class="brand"><span class="logo">▦</span>Docker Manger</div><a class="nav" href="#installed"><span>▦</span>已安装<small>{{rows|length}}</small></a><a class="nav" href="#store"><span>▤</span>应用商店<small>{{listings|length or apps|length}}</small></a><a class="nav" href="#workbench"><span>▥</span>工作台</a></aside>
+<div class="shell"><aside><div class="brand"><span class="logo">▦</span>Docker Manger</div><a class="nav" href="#installed"><span>▦</span>已安装<small>{{installed|length}}</small></a><a class="nav" href="#store"><span>▤</span>应用商店<small>{{listings|length + apps|length}}</small></a><a class="nav" href="#workbench"><span>▥</span>工作台</a></aside>
 <main><header><span>工作区 / <strong id="view-title">已安装</strong></span><input type="search" id="search" placeholder="搜索应用或容器" aria-label="搜索应用或容器"></header><div id="page-notice" class="notice" role="status" aria-live="polite" hidden></div><div id="server-feedback" hidden>{% for tone,message in get_flashed_messages(with_categories=true) %}<span data-tone="{{tone}}">{{message}}</span>{% endfor %}</div>
-<section id="installed"><h1>已安装</h1><div class="stats"><div class="stat">容器总数<b>{{rows|length}}</b></div><div class="stat">运行中<b>{{rows|selectattr('1','equalto','running')|list|length}}</b></div><div class="stat">可更新<b>{{checks.values()|selectattr('0','equalto','有更新')|list|length}}</b></div></div><h2>我的应用</h2><div class="grid">
-{% for n,state,l,w,url in rows %}{% set title = 'Docker Manger' if n.startswith('docker-manger-') and '-center-' in n else ('Whoami' if n.startswith('center-whoami-') else n) %}
-<article class="card"><div class="top"><span class="icon">{{title[:2]|upper}}</span><span class="chip {{'on' if state=='running'}}">{{'● 运行中' if state=='running' else state}}</span></div><div><h3>{{title}}</h3>{% if title!=n %}<div class="meta">{{n}}</div>{% endif %}</div><div class="meta">镜像 · {{checks.get(n,['未检查'])[0]}}</div><div class="foot"><button data-open="manage-{{loop.index}}">管理</button>{% if url %}<a class="btn primary" href="{{url}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% else %}<button data-open="manage-{{loop.index}}">设置入口</button>{% endif %}</div></article>
-<dialog id="manage-{{loop.index}}" data-container="{{n}}"><div class="top"><h2>{{title}}</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{n}}</p><form action="/links" method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>内网地址<input type="url" name="lan" value="{{l}}"></label><label>外网地址<input type="url" name="wan" value="{{w}}"></label><button class="primary">保存地址</button></form><form method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>镜像更新策略<select name="mode">{% for k,label in [('manual','手动'),('locked','锁定'),('auto','自动（受管单服务）')] %}<option value="{{k}}" {% if policies.get(n,'manual')==k %}selected{% endif %}>{{label}}</option>{% endfor %}</select></label><p class="meta">{{checks.get(n,['',''])[1]}}</p><div class="actions"><button formaction="/updates/policy">保存策略</button><button formaction="/updates/check">检查更新</button><button formaction="/updates/upgrade">立即更新</button></div></form></dialog>{% endfor %}</div><p class="empty" hidden>没有匹配的容器</p></section>
-<section id="store" hidden><div class="store-heading"><div><p class="store-kicker">CATALOG</p><h1>应用商店</h1><p>浏览模板、配置端口和数据目录，部署后从同一张卡片打开。</p></div><div class="store-market" aria-hidden="true">▤</div></div>
-<div class="store-controls"><div class="toolbar">
-<div class="sync-actions"><form action="/store/sync" method="post">{{csrf()}}<button>同步 1Panel 和 CasaOS</button></form>
-<form action="/store/sync-fnos" method="post">{{csrf()}}<button class="primary">同步飞牛社区</button></form></div>
-<label>商店来源 <select id="store-source"><option value="">全部来源</option><option>1Panel</option><option>CasaOS 在线</option><option>内置模板</option><option>飞牛社区</option><option>飞牛</option><option>CasaOS</option></select></label><select id="category" aria-label="应用分类"><option value="">全部分类</option>{% for cat in categories %}<option>{{cat}}</option>{% endfor %}</select></div><div class="category-strip" aria-label="分类筛选"><button type="button" data-category-choice="">全部应用</button>{% for cat in categories %}<button type="button" data-category-choice="{{cat}}">{{cat}}</button>{% endfor %}</div></div><div class="section-heading"><h2>应用目录</h2><span class="meta" id="store-count" aria-live="polite"></span></div><div class="grid">{% for key,a in apps %}<article class="card" data-category="{{a.categories|tojson|forceescape}}" data-source="{{a.source}}"><div class="top">{% if a.icon %}<img class="icon" src="{{a.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="icon gold">{{a.name[:2]|upper}}</span>{% endif %}<span class="chip">{{a.categories|join(" / ")}} · {{a.source}}</span></div><h3>{{a.title}}</h3><p class="meta">{{a.description}}</p><div class="foot">{% if key in projects %}<span class="chip on">已安装</span>{% if projects[key] %}<a class="btn primary" href="{{projects[key]}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% else %}<a class="btn" href="#installed">查看实例</a>{% endif %}{% else %}<button class="primary" data-open="install-{{loop.index}}">安装</button>{% endif %}</div></article><dialog id="install-{{loop.index}}" data-app-key="{{key}}"><div class="top"><h2>安装 {{a.name}}</h2><button data-close aria-label="关闭">×</button></div><form action="/install/{{key}}" method="post">{{csrf()}}{% for service,image,ports,mounts in a.services %}<p><strong>{{service}}</strong><br><code>{{image}}</code></p><div class="meta">端口映射
+<section id="installed">
+  <div class="installed-heading">
+    <div><h1>已安装</h1><p>打开应用，查看项目服务和镜像状态。</p></div>
+    <a class="btn primary" href="#store">浏览应用商店 ↗</a>
+  </div>
+  <div class="installed-summary" aria-label="运行概况">
+    <div><strong>{{installed|length}}</strong><span>应用和独立容器</span></div>
+    <div><strong>{{rows|selectattr('1','equalto','running')|list|length}}<small> / {{rows|length}}</small></strong><span>容器运行中</span></div>
+    <div><strong>{{installed|sum(attribute='updates')}}</strong><span>镜像可更新</span></div>
+  </div>
+  <div class="section-heading"><h2>应用列表</h2></div>
+  <div class="installed-list">
+    {% for app in installed %}
+    <article class="card project-card">
+      <div class="project-row">
+        {% if app.icon %}<img class="project-icon" src="{{app.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="project-icon" aria-hidden="true">{{app.title[:2]|upper}}</span>{% endif %}
+        <div class="project-name"><h3>{{app.title}}</h3><p>{{app.key}}</p></div>
+        <div class="project-status">
+          <span class="chip {{'on' if app.running == app.services|length}}">{{app.running}} / {{app.services|length}} 运行中</span>
+          {% if app.updates %}<span class="chip project-update">{{app.updates}} 项更新</span>{% endif %}
+        </div>
+        {% if app.url %}<a class="btn project-open" href="{{app.url}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% endif %}
+      </div>
+      <details class="project-services">
+        <summary>服务详情 <span>{{app.services|length}}</span></summary>
+        {% for service in app.services %}
+        <div class="service-row">
+          <div><strong>{{service.service}}</strong><small>{{service.name}}{% if service.image %} · {{service.image}}{% endif %}</small></div>
+          <span class="service-state">{{'运行中' if service.state == 'running' else service.state}} · {{checks.get(service.name, ['未检查'])[0]}}</span>
+          <button data-open="manage-{{container_ids[service.name]}}">管理</button>
+        </div>
+        {% endfor %}
+      </details>
+    </article>
+    {% endfor %}
+  </div>
+  {% for n,state,l,w,url in rows %}
+  {% set title = n %}
+<dialog id="manage-{{loop.index}}" data-container="{{n}}"><div class="top"><h2>{{title}}</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{n}}</p><form action="/links" method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>内网地址<input type="url" name="lan" value="{{l}}"></label><label>外网地址<input type="url" name="wan" value="{{w}}"></label><button class="primary">保存地址</button></form><form method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>镜像更新策略<select name="mode">{% for k,label in [('manual','手动'),('locked','锁定'),('auto','自动（受管单服务）')] %}<option value="{{k}}" {% if policies.get(n,'manual')==k %}selected{% endif %}>{{label}}</option>{% endfor %}</select></label><p class="meta">{{checks.get(n,['',''])[1]}}</p><div class="actions"><button formaction="/updates/policy">保存策略</button><button formaction="/updates/check">检查更新</button><button formaction="/updates/upgrade">立即更新</button></div></form></dialog>{% endfor %}<p class="empty" hidden>没有匹配的应用或容器</p></section>
+<section id="store" hidden>
+<div class="installed-heading"><h1>应用商店</h1>
+<details class="catalog-sync"><summary>同步目录</summary><div class="sync-actions">
+<form action="/store/sync" method="post">{{csrf()}}<button>同步 1Panel 和 CasaOS</button></form>
+<form action="/store/sync-fnos" method="post">{{csrf()}}<button>同步飞牛社区</button></form>
+</div></details></div>
+<div class="store-controls">
+<select id="category" hidden aria-label="应用分类"><option value="">全部分类</option>{% for cat in categories %}<option>{{cat}}</option>{% endfor %}</select>
+<div class="category-strip" aria-label="分类筛选"><button type="button" data-category-choice="">全部应用</button>{% for cat in categories %}<button type="button" data-category-choice="{{cat}}">{{cat}}</button>{% endfor %}</div></div><div class="section-heading"><h2>应用目录</h2><span class="meta" id="store-count" aria-live="polite"></span></div><div class="grid">{% for key,a in apps %}<article class="card" data-category="{{a.categories|tojson|forceescape}}"><div class="top">{% if a.icon %}<img class="icon" src="{{a.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="icon gold">{{a.name[:2]|upper}}</span>{% endif %}<span class="chip">{{a.categories|join(" / ")}}</span></div><h3>{{a.title}}</h3><p class="meta">{{a.description}}</p><div class="foot">{% if key in projects %}<span class="chip on">已安装</span>{% if projects[key] %}<a class="btn primary" href="{{projects[key]}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% else %}<a class="btn" href="#installed">查看实例</a>{% endif %}{% else %}<button class="primary" data-open="install-{{loop.index}}">安装</button>{% endif %}</div></article><dialog id="install-{{loop.index}}" data-app-key="{{key}}"><div class="top"><h2>安装 {{a.name}}</h2><button data-close aria-label="关闭">×</button></div><form action="/install/{{key}}" method="post">{{csrf()}}{% for service,image,ports,mounts in a.services %}<p><strong>{{service}}</strong><br><code>{{image}}</code></p><div class="meta">端口映射
 {% for port in ports %}{% set mapping = (port|string)|replace('${APP_BIND_IP:-127.0.0.1}', bind_ip|default('127.0.0.1')) %}
 <span data-port-mapping="{{mapping}}">{{mapping|replace('${APP_PORT}', a.port|string)}}</span>{{ '、' if not loop.last }}
 {% else %}无{% endfor %}
@@ -33,8 +72,8 @@
 {% for source,name,paths,meta in listings %}
 {% set key = source ~ '-' ~ (name|lower|replace('_','-')) %}
 {% if key not in ready %}
-{% set label = {'1panel': '1Panel', 'casaos': 'CasaOS 在线', 'fnos': '飞牛社区'}[source] %}
-<article class="card" data-source="{{label}}" data-category="{{(meta.categories or ['未分类'])|tojson|forceescape}}"><div class="top">{% if meta.icon %}<img class="icon" src="{{meta.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="icon gold">{{name[:2]|upper}}</span>{% endif %}<span class="chip">{{label}}</span></div><h3>{{meta.title or name}}</h3><div class="meta">{% if meta.version %}<span class="chip">{{meta.version}}</span> {% endif %}{{(meta.categories or ['未分类'])|join(" / ")}}</div>{% if meta.description %}<p class="meta">{{meta.description}}</p>{% endif %}
+
+<article class="card" data-category="{{(meta.categories or ['未分类'])|tojson|forceescape}}"><div class="top">{% if meta.icon %}<img class="icon" src="{{meta.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="icon gold">{{name[:2]|upper}}</span>{% endif %}</div><h3>{{meta.title or name}}</h3><div class="meta">{% if meta.version %}<span class="chip">{{meta.version}}</span> {% endif %}{{(meta.categories or ['未分类'])|join(" / ")}}</div>{% if meta.description %}<p class="meta">{{meta.description}}</p>{% endif %}
 <form action="/store/import" method="post">{{csrf()}}<input type="hidden" name="source" value="{{source}}">
 {% if paths|length == 1 %}<input type="hidden" name="path" value="{{paths[0]}}">{% else %}<label>模板版本<select name="path">{% for path in paths %}<option value="{{path}}">{{path.split('/')[-2]}}</option>{% endfor %}</select></label>{% endif %}
 <button class="primary">配置安装</button></form></article>
@@ -93,4 +132,4 @@
 </div><p class="empty" hidden>没有匹配的容器项目</p></section>
 </main></div>
 <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-text"><form method="dialog"><h2 id="confirm-title">确认操作</h2><p id="confirm-text"></p><div class="actions"><button value="cancel" autofocus>取消</button><button id="confirm-apply" class="danger" value="proceed">继续</button></div></form></dialog>
-<script defer src="{{url_for('static',filename='panel.js')}}"></script></body></html>
+<script defer src="{{url_for('static',filename='panel.js', v=panel_revision)}}"></script></body></html>
