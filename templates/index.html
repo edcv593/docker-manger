@@ -13,12 +13,8 @@
 <dialog id="manage-{{loop.index}}" data-container="{{n}}"><div class="top"><h2>{{title}}</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{n}}</p><form action="/links" method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>内网地址<input type="url" name="lan" value="{{l}}"></label><label>外网地址<input type="url" name="wan" value="{{w}}"></label><button class="primary">保存地址</button></form><form method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>镜像更新策略<select name="mode">{% for k,label in [('manual','手动'),('locked','锁定'),('auto','自动（受管单服务）')] %}<option value="{{k}}" {% if policies.get(n,'manual')==k %}selected{% endif %}>{{label}}</option>{% endfor %}</select></label><p class="meta">{{checks.get(n,['',''])[1]}}</p><div class="actions"><button formaction="/updates/policy">保存策略</button><button formaction="/updates/check">检查更新</button><button formaction="/updates/upgrade">立即更新</button></div></form></dialog>{% endfor %}</div><p class="empty" hidden>没有匹配的容器</p></section>
 <section id="store" hidden><h1>应用商店</h1>
 {% for level,message in get_flashed_messages(with_categories=true) %}<p role="status">{{message}}</p>{% endfor %}
-<details><summary>导入在线模板</summary>
-<form action="/store/import" method="post">{{csrf()}}
-<label>官方商店<select name="source"><option value="1panel">1Panel</option><option value="casaos">CasaOS</option></select></label>
-<label>仓库内 Compose 文件路径<input name="path" placeholder="Apps/应用名/docker-compose.yml" required></label>
-<p class="meta">1Panel 使用 apps/应用名/版本/docker-compose.yml，CasaOS 使用 Apps/应用名/docker-compose.yml。</p>
-<button class="primary">同步模板</button></form></details><select id="category" aria-label="应用分类"><option value="">全部分类</option>{% for cat in apps|map(attribute='1.category')|unique|sort %}<option>{{cat}}</option>{% endfor %}</select><h2>应用目录</h2><div class="grid">{% for key,a in apps %}<article class="card" data-category="{{a.category}}"><div class="top"><span class="icon gold">{{a.name[:2]|upper}}</span><span class="chip">{{a.category}} · {{a.source}}</span></div><h3>{{a.name}}</h3><p class="meta">{{a.description}}</p><div class="foot">{% if key in projects %}<span class="chip on">已安装</span>{% if projects[key] %}<a class="btn primary" href="{{projects[key]}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% else %}<a class="btn" href="#installed">查看实例</a>{% endif %}{% else %}<button class="primary" data-open="install-{{loop.index}}">安装</button>{% endif %}</div></article><dialog id="install-{{loop.index}}"><div class="top"><h2>安装 {{a.name}}</h2><button data-close aria-label="关闭">×</button></div><form action="/install/{{key}}" method="post">{{csrf()}}{% for service,image,ports,mounts in a.services %}<p><strong>{{service}}</strong><br><code>{{image}}</code></p><div class="meta">端口映射
+<form action="/store/sync" method="post">{{csrf()}}<button class="primary">同步 1Panel 和 CasaOS</button></form>
+<label>商店来源 <select id="store-source"><option value="">全部来源</option><option>1Panel</option><option>CasaOS 在线</option><option>内置模板</option><option>飞牛</option><option>CasaOS</option></select></label><select id="category" aria-label="应用分类"><option value="">全部分类</option>{% for cat in (apps|map(attribute='1.category')|list + listings|map(attribute='1')|map('catalog_type')|list)|unique|sort %}<option>{{cat}}</option>{% endfor %}</select><h2>应用目录</h2><div class="grid">{% for key,a in apps %}<article class="card" data-category="{{a.category}}" data-source="{{a.source}}"><div class="top"><span class="icon gold">{{a.name[:2]|upper}}</span><span class="chip">{{a.category}} · {{a.source}}</span></div><h3>{{a.name}}</h3><p class="meta">{{a.description}}</p><div class="foot">{% if key in projects %}<span class="chip on">已安装</span>{% if projects[key] %}<a class="btn primary" href="{{projects[key]}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% else %}<a class="btn" href="#installed">查看实例</a>{% endif %}{% else %}<button class="primary" data-open="install-{{loop.index}}">安装</button>{% endif %}</div></article><dialog id="install-{{loop.index}}" data-app-key="{{key}}"><div class="top"><h2>安装 {{a.name}}</h2><button data-close aria-label="关闭">×</button></div><form action="/install/{{key}}" method="post">{{csrf()}}{% for service,image,ports,mounts in a.services %}<p><strong>{{service}}</strong><br><code>{{image}}</code></p><div class="meta">端口映射
 {% for port in ports %}{% set mapping = (port|string)|replace('${APP_BIND_IP:-127.0.0.1}', bind_ip|default('127.0.0.1')) %}
 <span data-port-mapping="{{mapping}}">{{mapping|replace('${APP_PORT}', a.port|string)}}</span>{{ '、' if not loop.last }}
 {% else %}无{% endfor %}
@@ -27,7 +23,24 @@
 <p class="meta">容器端口 {{a.target}}</p>
 {% for mount in a.mounts %}<label>宿主机数据目录 → {{mount.target}}<input name="mount_{{loop.index0}}" placeholder="/srv/app-data" required></label>{% endfor %}
 {% for key,value in a.env.items() %}<label>{{key}}<input name="env_{{key}}" value="{{value}}"></label>{% endfor %}
-{% endif %}<button class="primary">确认部署</button></form></dialog>{% endfor %}</div><p class="empty" hidden>没有匹配的应用</p></section>
+{% endif %}
+{% if a.stack %}
+{% for endpoint in a.endpoints %}{% if not loop.first %}<label>{{endpoint.service}} · 容器端口 {{endpoint.target}}<input name="port_{{loop.index0}}" type="number" min="1" max="65535" value="{{endpoint.port}}" required></label>{% else %}<p class="meta">{{endpoint.service}} · 容器端口 {{endpoint.target}}</p>{% endif %}{% endfor %}
+{% for service, fields in a.stack.items() %}<h3>{{service}}</h3>
+{% for mount in fields.mounts %}<label>宿主机数据目录 → {{mount.target}}<input name="{{service}}_mount_{{loop.index0}}" required></label>{% endfor %}
+{% for env,value in fields.env.items() %}<label>{{env}}<input name="{{service}}_env_{{env}}" value="{{value}}"></label>{% endfor %}
+{% endfor %}{% endif %}<button class="primary">确认部署</button></form></dialog>{% endfor %}
+{% set ready = apps|map(attribute='0')|list %}
+{% for source,name,paths in listings %}
+{% set key = source ~ '-' ~ (name|lower|replace('_','-')) %}
+{% if key not in ready %}
+{% set label = '1Panel' if source=='1panel' else 'CasaOS 在线' %}
+<article class="card" data-source="{{label}}" data-category="{{catalog_category(name)}}"><div class="top"><span class="icon gold">{{name[:2]|upper}}</span><span class="chip">{{label}}</span></div><h3>{{name}}</h3><div class="meta">{{catalog_category(name)}}</div>
+<form action="/store/import" method="post">{{csrf()}}<input type="hidden" name="source" value="{{source}}">
+{% if paths|length == 1 %}<input type="hidden" name="path" value="{{paths[0]}}">{% else %}<label>模板版本<select name="path">{% for path in paths %}<option value="{{path}}">{{path.split('/')[-2]}}</option>{% endfor %}</select></label>{% endif %}
+<button class="primary">配置安装</button></form></article>
+{% endif %}{% endfor %}
+</div><p class="empty" hidden>没有匹配的应用</p></section>
 <section id="workbench" hidden><h1>容器工作台</h1>
 <div class="workbench">
 {% for project, containers in inventory|default({})|dictsort %}
@@ -44,7 +57,7 @@
 </div><p class="empty" hidden>没有匹配的容器项目</p></section>
 </main></div>
 <script>
-const search=document.querySelector('#search'), category=document.querySelector('#category');
+const search=document.querySelector('#search'), category=document.querySelector('#category'), source=document.querySelector('#store-source');
 function render(){
  const requested=location.hash.slice(1);
  const view=['installed','store','workbench'].includes(requested)?requested:'installed';
@@ -53,7 +66,7 @@ function render(){
    section.hidden=section.id!==view;
    let visible=0;
    for(const card of section.querySelectorAll('.card')){
-     card.hidden=!card.textContent.toLowerCase().includes(search.value.trim().toLowerCase())||(section.id==='store'&&category.value&&card.dataset.category!==category.value);
+     card.hidden=!card.textContent.toLowerCase().includes(search.value.trim().toLowerCase())||(section.id==='store'&&((category.value&&card.dataset.category!==category.value)||(source.value&&card.dataset.source!==source.value)));
      if(!card.hidden)visible++;
    }
    section.querySelector('.empty').hidden=visible>0;
@@ -75,5 +88,11 @@ document.addEventListener('input', event=>{
    mapping.textContent=mapping.dataset.portMapping.replaceAll('${APP_PORT}', input.validity.valid ? input.value : '待填写');
  }
 });
-window.addEventListener('hashchange',()=>{search.value='';render()});search.oninput=render;category.onchange=render;render();
+window.addEventListener('hashchange',()=>{search.value='';render()});search.oninput=render;category.onchange=render;source.onchange=render;render();
+const selected=new URLSearchParams(location.search).get('configure');
+if(selected){
+ const dialog=[...document.querySelectorAll('dialog[data-app-key]')].find(item=>item.dataset.appKey===selected);
+ dialog?.showModal();
+ history.replaceState(null,'',location.pathname+'#store');
+}
 </script></body></html>
