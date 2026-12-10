@@ -1,20 +1,17 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Docker Manger · 应用中心</title>
-<style>
-:root{font:15px/1.55 Inter,"Segoe UI","Microsoft YaHei",sans-serif;color:#203832;background:#f4f6f1;--green:#17664e;--line:#dce3da}*{box-sizing:border-box}body{margin:0}a{color:inherit;text-decoration:none}button,input,select{font:inherit}button,a,summary{touch-action:manipulation}button,summary{cursor:pointer}button,.btn{border:1px solid var(--line);border-radius:9px;background:white;padding:8px 14px;color:#253d34}button:hover,.btn:hover{border-color:#76a792}.primary{background:var(--green);color:white;border-color:var(--green)}.shell{min-height:100vh;display:grid;grid-template-columns:222px minmax(0,1fr)}aside{background:#18382f;color:#dfede4;padding:30px 18px}.brand{font-weight:750;font-size:20px;display:flex;align-items:center;gap:10px;margin:0 4px 42px}.logo,.icon{display:grid;place-items:center;font-weight:800;border-radius:13px}.logo{background:#c5eea2;color:#21452f;width:35px;height:35px;font-size:21px}.nav{display:flex;align-items:center;gap:12px;padding:12px 15px;border-radius:10px;margin-bottom:5px}.nav.active{background:#345749;color:white}.nav span:first-child{font-size:20px}.nav small{margin-left:auto;color:#c6d9cd}main{padding:36px clamp(20px,4vw,72px);max-width:1550px;width:100%}header{display:flex;align-items:center;justify-content:space-between;gap:15px;border-bottom:1px solid var(--line);padding-bottom:20px;color:#566c60}input,select{background:#fff;border:1px solid #cbd7cd;border-radius:9px;padding:9px 12px;color:inherit;max-width:100%}input:focus,select:focus{outline:2px solid #7cb89b}header input{width:min(45vw,270px)}h1{font-size:clamp(28px,4vw,43px);letter-spacing:-.04em;margin:32px 0 18px}h2{font-size:19px;margin:28px 0 14px}.stats{display:flex;gap:1px;border-radius:15px;overflow:hidden;background:#476b56;max-width:720px}.stat{background:#254b3b;color:#d7ebd8;flex:1;padding:16px 20px}.stat b{display:block;color:#e4f6cc;font-size:28px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(275px,100%),1fr));gap:16px}.card{padding:21px;background:#fff;border:1px solid var(--line);border-radius:17px;box-shadow:0 3px 12px #243d2510;display:flex;flex-direction:column;gap:14px;min-width:0}.top,.foot{display:flex;gap:12px;align-items:center;justify-content:space-between}.icon{width:46px;height:46px;font:700 19px/1 monospace;background:#e2efe6;color:#26694e}.gold{background:#fff0cf;color:#8e6225}.chip{font-size:12px;padding:3px 9px;border-radius:20px;background:#eef1ee;color:#536258}.on{color:#226342;background:#e4f3e3}h3{font-size:20px;margin:0;overflow-wrap:anywhere}.meta{font-size:13px;color:#5c7066;overflow-wrap:anywhere;margin:3px 0}.foot{margin-top:auto;border-top:1px solid var(--line);padding-top:13px}.foot button,.foot a{font-size:13px}.empty{color:#64746b}dialog{border:1px solid var(--line);border-radius:20px;padding:24px;width:min(440px,92vw);color:inherit;max-height:88vh}dialog::backdrop{background:#142b2380}dialog h2{margin:0}form label{display:grid;gap:4px;margin:12px 0}dialog form+form{margin-top:18px;border-top:1px solid var(--line);padding-top:14px}.actions{display:flex;flex-wrap:wrap;gap:6px}[hidden]{display:none!important}@media(max-width:720px){.shell{display:block}aside{padding:12px 16px;display:flex;align-items:center;gap:4px}.brand{margin:0 auto 0 0;font-size:16px}.nav{padding:7px;margin:0}.nav span:first-child,.nav small{display:none}main{padding:18px}.stat{padding:12px}.logo{width:28px;height:28px}}
-.workbench{display:grid;gap:16px}.project{background:white;border:1px solid var(--line);border-radius:14px;padding:18px}.project h2{margin:0 0 10px;overflow-wrap:anywhere}.project table{width:100%;border-collapse:collapse;text-align:left}.project th,.project td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}.project th{color:#566c60;font-size:13px}.table-scroll{overflow:auto}.project code{font-size:12px}.project .chip{white-space:nowrap}
-img.icon{object-fit:contain;padding:5px}</style></head><body>
+<link rel="stylesheet" href="{{url_for('static',filename='panel.css')}}"></head><body>
 {% macro csrf() %}<input type="hidden" name="csrf" value="{{session.csrf}}">{% endmacro %}
-<div class="shell"><aside><div class="brand"><span class="logo">▦</span>Docker Manger</div><a class="nav" href="#installed"><span>▦</span>已安装<small>{{rows|length}}</small></a><a class="nav" href="#store"><span>▤</span>应用商店<small>{{apps|length}}</small></a><a class="nav" href="#workbench"><span>▥</span>工作台</a></aside>
-<main><header><span>工作区 / 应用中心</span><input type="search" id="search" placeholder="搜索应用或容器" aria-label="搜索应用或容器"></header>
+<div class="shell"><aside><div class="brand"><span class="logo">▦</span>Docker Manger</div><a class="nav" href="#installed"><span>▦</span>已安装<small>{{rows|length}}</small></a><a class="nav" href="#store"><span>▤</span>应用商店<small>{{listings|length or apps|length}}</small></a><a class="nav" href="#workbench"><span>▥</span>工作台</a></aside>
+<main><header><span>工作区 / <strong id="view-title">已安装</strong></span><input type="search" id="search" placeholder="搜索应用或容器" aria-label="搜索应用或容器"></header><div id="page-notice" class="notice" role="status" aria-live="polite" hidden></div><div id="server-feedback" hidden>{% for tone,message in get_flashed_messages(with_categories=true) %}<span data-tone="{{tone}}">{{message}}</span>{% endfor %}</div>
 <section id="installed"><h1>已安装</h1><div class="stats"><div class="stat">容器总数<b>{{rows|length}}</b></div><div class="stat">运行中<b>{{rows|selectattr('1','equalto','running')|list|length}}</b></div><div class="stat">可更新<b>{{checks.values()|selectattr('0','equalto','有更新')|list|length}}</b></div></div><h2>我的应用</h2><div class="grid">
 {% for n,state,l,w,url in rows %}{% set title = 'Docker Manger' if n.startswith('docker-manger-') and '-center-' in n else ('Whoami' if n.startswith('center-whoami-') else n) %}
 <article class="card"><div class="top"><span class="icon">{{title[:2]|upper}}</span><span class="chip {{'on' if state=='running'}}">{{'● 运行中' if state=='running' else state}}</span></div><div><h3>{{title}}</h3>{% if title!=n %}<div class="meta">{{n}}</div>{% endif %}</div><div class="meta">镜像 · {{checks.get(n,['未检查'])[0]}}</div><div class="foot"><button data-open="manage-{{loop.index}}">管理</button>{% if url %}<a class="btn primary" href="{{url}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% else %}<button data-open="manage-{{loop.index}}">设置入口</button>{% endif %}</div></article>
 <dialog id="manage-{{loop.index}}" data-container="{{n}}"><div class="top"><h2>{{title}}</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{n}}</p><form action="/links" method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>内网地址<input type="url" name="lan" value="{{l}}"></label><label>外网地址<input type="url" name="wan" value="{{w}}"></label><button class="primary">保存地址</button></form><form method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>镜像更新策略<select name="mode">{% for k,label in [('manual','手动'),('locked','锁定'),('auto','自动（受管单服务）')] %}<option value="{{k}}" {% if policies.get(n,'manual')==k %}selected{% endif %}>{{label}}</option>{% endfor %}</select></label><p class="meta">{{checks.get(n,['',''])[1]}}</p><div class="actions"><button formaction="/updates/policy">保存策略</button><button formaction="/updates/check">检查更新</button><button formaction="/updates/upgrade">立即更新</button></div></form></dialog>{% endfor %}</div><p class="empty" hidden>没有匹配的容器</p></section>
 <section id="store" hidden><h1>应用商店</h1>
-{% for level,message in get_flashed_messages(with_categories=true) %}<p role="status">{{message}}</p>{% endfor %}
+<div class="toolbar">
 <form action="/store/sync" method="post">{{csrf()}}<button class="primary">同步 1Panel 和 CasaOS</button></form>
-<label>商店来源 <select id="store-source"><option value="">全部来源</option><option>1Panel</option><option>CasaOS 在线</option><option>内置模板</option><option>飞牛</option><option>CasaOS</option></select></label><select id="category" aria-label="应用分类"><option value="">全部分类</option>{% for cat in categories %}<option>{{cat}}</option>{% endfor %}</select><h2>应用目录</h2><div class="grid">{% for key,a in apps %}<article class="card" data-category="{{a.categories|tojson|forceescape}}" data-source="{{a.source}}"><div class="top">{% if a.icon %}<img class="icon" src="{{a.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="icon gold">{{a.name[:2]|upper}}</span>{% endif %}<span class="chip">{{a.categories|join(" / ")}} · {{a.source}}</span></div><h3>{{a.title}}</h3><p class="meta">{{a.description}}</p><div class="foot">{% if key in projects %}<span class="chip on">已安装</span>{% if projects[key] %}<a class="btn primary" href="{{projects[key]}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% else %}<a class="btn" href="#installed">查看实例</a>{% endif %}{% else %}<button class="primary" data-open="install-{{loop.index}}">安装</button>{% endif %}</div></article><dialog id="install-{{loop.index}}" data-app-key="{{key}}"><div class="top"><h2>安装 {{a.name}}</h2><button data-close aria-label="关闭">×</button></div><form action="/install/{{key}}" method="post">{{csrf()}}{% for service,image,ports,mounts in a.services %}<p><strong>{{service}}</strong><br><code>{{image}}</code></p><div class="meta">端口映射
+<label>商店来源 <select id="store-source"><option value="">全部来源</option><option>1Panel</option><option>CasaOS 在线</option><option>内置模板</option><option>飞牛</option><option>CasaOS</option></select></label><select id="category" aria-label="应用分类"><option value="">全部分类</option>{% for cat in categories %}<option>{{cat}}</option>{% endfor %}</select></div><div class="section-heading"><h2>应用目录</h2><span class="meta" id="store-count" aria-live="polite"></span></div><div class="grid">{% for key,a in apps %}<article class="card" data-category="{{a.categories|tojson|forceescape}}" data-source="{{a.source}}"><div class="top">{% if a.icon %}<img class="icon" src="{{a.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="icon gold">{{a.name[:2]|upper}}</span>{% endif %}<span class="chip">{{a.categories|join(" / ")}} · {{a.source}}</span></div><h3>{{a.title}}</h3><p class="meta">{{a.description}}</p><div class="foot">{% if key in projects %}<span class="chip on">已安装</span>{% if projects[key] %}<a class="btn primary" href="{{projects[key]}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% else %}<a class="btn" href="#installed">查看实例</a>{% endif %}{% else %}<button class="primary" data-open="install-{{loop.index}}">安装</button>{% endif %}</div></article><dialog id="install-{{loop.index}}" data-app-key="{{key}}"><div class="top"><h2>安装 {{a.name}}</h2><button data-close aria-label="关闭">×</button></div><form action="/install/{{key}}" method="post">{{csrf()}}{% for service,image,ports,mounts in a.services %}<p><strong>{{service}}</strong><br><code>{{image}}</code></p><div class="meta">端口映射
 {% for port in ports %}{% set mapping = (port|string)|replace('${APP_BIND_IP:-127.0.0.1}', bind_ip|default('127.0.0.1')) %}
 <span data-port-mapping="{{mapping}}">{{mapping|replace('${APP_PORT}', a.port|string)}}</span>{{ '、' if not loop.last }}
 {% else %}无{% endfor %}
@@ -41,25 +38,28 @@ img.icon{object-fit:contain;padding:5px}</style></head><body>
 {% if paths|length == 1 %}<input type="hidden" name="path" value="{{paths[0]}}">{% else %}<label>模板版本<select name="path">{% for path in paths %}<option value="{{path}}">{{path.split('/')[-2]}}</option>{% endfor %}</select></label>{% endif %}
 <button class="primary">配置安装</button></form></article>
 {% endif %}{% endfor %}
-</div><p class="empty" hidden>没有匹配的应用</p></section>
-<section id="workbench" hidden><h1>容器工作台</h1>{% for message in get_flashed_messages() %}<p role="status">{{message}}</p>{% endfor %}
+</div><p class="empty" hidden>没有匹配的应用</p><div class="pages" id="store-pages" hidden><button type="button" data-page="-1">上一页</button><span id="page-count"></span><button type="button" data-page="1">下一页</button></div></section>
+<section id="workbench" hidden><h1>容器工作台</h1>
 <div class="workbench">
 {% for project, containers in inventory|default({})|dictsort %}
 <article class="card project"><div class="top"><h2>{{project}}</h2><span class="chip">{{containers|length}} 个容器</span></div>
 {% if project in stack_controls|default({}) %}
 {% set settings, services = stack_controls[project] %}
+<button type="button" class="btn" data-open="project-update-{{project}}">更新与回滚</button>
+<dialog id="project-update-{{project}}"><div class="top"><h2>更新与回滚</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{project}}</p>
 <form method="post"><div class="actions">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
 <select aria-label="项目更新策略" name="mode">{% for mode,label in [('manual','手动更新'),('auto','自动更新'),('locked','锁定')] %}<option value="{{mode}}" {% if settings[0]==mode %}selected{% endif %}>{{label}}</option>{% endfor %}</select>
 <button formaction="/projects/policy">保存策略</button><button formaction="/projects/check">检查更新</button>
-{% if settings[2] %}<button formaction="/projects/rollback">回滚镜像</button>{% endif %}</div>
+{% if settings[2] %}<button class="danger" formaction="/projects/rollback">回滚镜像</button>{% endif %}</div>
 <p class="meta">{{settings[1]}}{% if settings[3] %} · {{settings[3]}}{% endif %}</p>
 <details><summary>更新项目镜像</summary>
 {% for name,service in services.items() %}<label>{{name}} · {{service.image}}<input name="tag_{{name}}" placeholder="留空检查当前标签"></label>{% endfor %}
-<button class="primary" formaction="/projects/upgrade">确认更新</button></details></form>
+<button class="primary" formaction="/projects/upgrade">确认更新</button></details></form></dialog>
 {% endif %}
 {% if project in backup_controls|default({}) %}
 {% set backup, snapshots = backup_controls[project] %}
-<details><summary>数据备份与恢复{% if backup[3] %} · {{backup[3]}}{% endif %}</summary>
+<button type="button" class="btn" data-open="project-backup-{{project}}">数据备份与恢复</button>
+<dialog id="project-backup-{{project}}"><div class="top"><h2>数据备份与恢复</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{project}}{% if backup[3] %} · {{backup[3]}}{% endif %}</p>
 <form method="post" action="/backups/policy">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
 <label>MySQL / MariaDB 容器名称<input name="db_container" value="{{backup[0]}}" placeholder="可选"></label>
 <label>数据库名<input name="db_name" value="{{backup[1]}}" placeholder="可选"></label>
@@ -77,8 +77,8 @@ img.icon{object-fit:contain;padding:5px}</style></head><body>
 {% if snapshots %}<ul>{% for key,date,kind in snapshots %}<li>{{date}} · {{kind}} <a href="{{url_for('download_backup',project=project,snapshot=key)}}">下载备份</a></li>{% endfor %}</ul><form method="post" action="/backups/restore">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
 <label>恢复点<select name="snapshot">{% for key,date,kind in snapshots %}<option value="{{key}}">{{date}} · {{kind}}</option>{% endfor %}</select></label>
 <label><span><input type="checkbox" name="confirm" value="yes" required> 确认用选定备份覆盖项目数据</span></label>
-<button>恢复数据</button></form>{% endif %}
-</details>
+<button class="danger">恢复数据</button></form>{% endif %}
+</dialog>
 {% endif %}
 <div class="table-scroll"><table><thead><tr><th scope="col">容器</th><th scope="col">镜像与更新</th><th scope="col">端口映射</th><th scope="col">操作</th></tr></thead><tbody>
 {% for name,state,image,bindings in containers|sort %}
@@ -91,43 +91,5 @@ img.icon{object-fit:contain;padding:5px}</style></head><body>
 {% endfor %}
 </div><p class="empty" hidden>没有匹配的容器项目</p></section>
 </main></div>
-<script>
-const search=document.querySelector('#search'), category=document.querySelector('#category'), source=document.querySelector('#store-source');
-function render(){
- const requested=location.hash.slice(1);
- const view=['installed','store','workbench'].includes(requested)?requested:'installed';
- document.querySelectorAll('.nav').forEach(a=>a.classList.toggle('active',a.hash==='#'+view));
- for(const section of document.querySelectorAll('main>section')){
-   section.hidden=section.id!==view;
-   let visible=0;
-   for(const card of section.querySelectorAll('.card')){
-     card.hidden=!card.textContent.toLowerCase().includes(search.value.trim().toLowerCase())||(section.id==='store'&&((category.value&&!JSON.parse(card.dataset.category).includes(category.value))||(source.value&&card.dataset.source!==source.value)));
-     if(!card.hidden)visible++;
-   }
-   section.querySelector('.empty').hidden=visible>0;
- }
-}
-document.addEventListener('click',e=>{
- const button=e.target.closest('button');
- if(button?.dataset.manage){
-   const dialog=[...document.querySelectorAll('dialog[data-container]')].find(item=>item.dataset.container===button.dataset.manage);
-   dialog?.showModal();
- }
- if(button?.dataset.open)document.getElementById(button.dataset.open).showModal();
- if(button?.hasAttribute('data-close'))button.closest('dialog').close();
-});
-document.addEventListener('input', event=>{
- const input=event.target;
- if(input.name!=='port')return;
- for(const mapping of input.closest('dialog').querySelectorAll('[data-port-mapping]')){
-   mapping.textContent=mapping.dataset.portMapping.replaceAll('${APP_PORT}', input.validity.valid ? input.value : '待填写');
- }
-});
-window.addEventListener('hashchange',()=>{search.value='';render()});search.oninput=render;category.onchange=render;source.onchange=render;render();
-const selected=new URLSearchParams(location.search).get('configure');
-if(selected){
- const dialog=[...document.querySelectorAll('dialog[data-app-key]')].find(item=>item.dataset.appKey===selected);
- dialog?.showModal();
- history.replaceState(null,'',location.pathname+'#store');
-}
-</script></body></html>
+<dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-text"><form method="dialog"><h2 id="confirm-title">确认操作</h2><p id="confirm-text"></p><div class="actions"><button value="cancel" autofocus>取消</button><button id="confirm-apply" class="danger" value="proceed">继续</button></div></form></dialog>
+<script defer src="{{url_for('static',filename='panel.js')}}"></script></body></html>
