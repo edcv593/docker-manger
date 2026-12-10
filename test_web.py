@@ -114,7 +114,7 @@ volumes:
         center.worker_started = True
         client = center.app.test_client()
         auth = {"Authorization":"Basic YWRtaW46dGVzdC1vbmx5"}
-        with patch("app.docker.from_env") as engine, patch("app.catalog_index", side_effect=[
+        with patch("app.docker.from_env") as engine, patch("app.catalog_metadata", return_value={"Hugo":{"title":"Hugo","categories":["Developer"],"description":"官方简介","icon":"https://example.com/icon.svg"}}), patch("app.catalog_index", side_effect=[
             {"uptime-kuma":["apps/uptime-kuma/1.23.17/docker-compose.yml"]},
             {"Hugo":["Apps/Hugo/docker-compose.yml"]},
         ]):
@@ -126,3 +126,6 @@ volumes:
             page = client.get("/",headers=auth).get_data(as_text=True)
             self.assertIn("apps/uptime-kuma/1.23.17/docker-compose.yml",page)
             self.assertIn("Apps/Hugo/docker-compose.yml",page)
+            self.assertIn("官方简介",page)
+            self.assertIn("https://example.com/icon.svg",page)
+            self.assertIn("Developer",page)
