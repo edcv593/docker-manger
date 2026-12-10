@@ -7,10 +7,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import docker
-from flask import Flask, abort, flash, redirect, render_template, request, session
-from online_store import configured_spec, fetch_template
+from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from online_store import catalog_category, catalog_index, configured_spec, configured_stack, fetch_template
 
 app = Flask(__name__)
+app.add_template_filter(catalog_category, "catalog_type")
 data = Path(os.getenv("DATA_DIR", "/data"))
 data.mkdir(exist_ok=True)
 app.secret_key = os.urandom(32)
@@ -99,14 +100,16 @@ def home():
                     projects[key] = entry
     finally:
         client.close()
-    apps = [(key, {**meta, "services": preview(spec) if not meta.get("target") else [], "source": source})
+    apps = [(key, {**meta, "services": preview(spec) if not (meta.get("target") or meta.get("stack")) else [], "source": source})
             for key, (meta, spec, source) in store_entries().items()]
     with status_db() as conn:
         checks = {r[0]: r[1:] for r in conn.execute("SELECT name,state,detail FROM checks")}
         policies = dict(conn.execute("SELECT name,mode FROM policies"))
+        listings = [(source, name, json.loads(paths)) for source,name,paths in
+                    conn.execute("SELECT source,name,paths FROM store_index ORDER BY lower(name),source")]
         for (project,) in conn.execute("SELECT project FROM managed"):
             projects.setdefault(project.removeprefix("center-"), "")
-    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, rows=sorted(rows), apps=apps, checks=checks, policies=policies)
+    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, rows=sorted(rows), apps=apps, listings=listings, catalog_category=catalog_category, checks=checks, policies=policies)
 
 
 @app.post("/links")
@@ -140,6 +143,22 @@ def preview(spec):
             for name, service in yaml.safe_load(spec)["services"].items()]
 
 
+@app.post("/store/sync")
+def sync_online_catalogs():
+    for source in ("1panel", "casaos"):
+        try:
+            listings = catalog_index(source)
+        except (OSError, ValueError) as error:
+            flash(f"{source} 同步失败：{error}", "error")
+            continue
+        with status_db() as conn:
+            conn.execute("DELETE FROM store_index WHERE source=?", (source,))
+            conn.executemany("INSERT INTO store_index VALUES(?,?,?)",
+                             ((source, name, json.dumps(sorted(paths))) for name, paths in listings.items()))
+        flash(f"{source} 已同步 {len(listings)} 个应用", "success")
+    return redirect("/#store")
+
+
 @app.post("/store/import")
 def import_online_template():
     source = request.form.get("source", "")
@@ -154,8 +173,7 @@ def import_online_template():
         conn.execute("INSERT OR REPLACE INTO online_templates VALUES(?,?,?,?)",
                      (key, "1Panel" if source == "1panel" else "CasaOS 在线",
                       json.dumps(meta), yaml.safe_dump(service)))
-    flash("模板已同步。可以打开安装弹窗配置部署。", "success")
-    return redirect("/#store")
+    return redirect(url_for("home", configure=key, _anchor="store"))
 
 
 @app.post("/install/<key>")
@@ -168,7 +186,13 @@ def install(key):
     port = request.form["port"]
     if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
         abort(400)
-    if meta.get("target"):
+    if meta.get("stack"):
+        try:
+            spec = configured_stack(meta, yaml.safe_load(spec), request.form, int(port),
+                                    os.getenv("APP_BIND_IP") or "127.0.0.1")
+        except ValueError as error:
+            abort(400, str(error))
+    elif meta.get("target"):
         try:
             spec = configured_spec(meta, yaml.safe_load(spec), request.form, int(port),
                                    os.getenv("APP_BIND_IP") or "127.0.0.1")
@@ -203,6 +227,7 @@ def status_db():
     conn = db()
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS managed(project TEXT PRIMARY KEY, port INTEGER, spec TEXT);
+    CREATE TABLE IF NOT EXISTS store_index(source TEXT, name TEXT, paths TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS online_templates(key TEXT PRIMARY KEY, source TEXT, meta TEXT, spec TEXT);
     CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS checks(name TEXT PRIMARY KEY, state TEXT, detail TEXT, successful INTEGER, notified TEXT);
