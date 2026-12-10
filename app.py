@@ -240,7 +240,7 @@ def import_online_template():
             with status_db() as conn:
                 candidates = conn.execute("""SELECT i.paths,m.meta FROM store_index i
                                             JOIN store_metadata m USING(source,name)
-                                            WHERE i.source='fnos'""")
+                                            WHERE i.source='fnos'""").fetchall()
                 version = next((json.loads(meta).get("version") for paths,meta in candidates
                                 if path in json.loads(paths)), None)
             meta, service = fetch_template(source, path, version)
