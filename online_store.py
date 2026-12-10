@@ -25,7 +25,7 @@ def fetch_template(source, path):
         text = response.read(131073)
     if len(text) > 131072:
         raise ValueError("模板超过 128 KiB")
-    return normalize(source, match[1], yaml.safe_load(text))
+    return normalize_stack(source, match[1], yaml.safe_load(text))
 
 
 def normalize(source, name, spec):
@@ -112,3 +112,126 @@ def configured_spec(meta, service, form, port, bind_ip):
     if volumes:
         service["volumes"] = volumes
     return yaml.safe_dump({"services": {"web": service}}, sort_keys=False)
+
+
+def catalog_index(source):
+    import json
+
+    repo, pattern = REPOSITORIES[source]
+    url = f"https://api.github.com/repos/{repo}/git/trees/main?recursive=1"
+    with urlopen(url, timeout=30) as response:
+        tree = json.load(response)
+    if tree.get("truncated") or not isinstance(tree.get("tree"), list):
+        raise ValueError("上游目录不完整，已保留上次同步结果")
+    apps = {}
+    for item in tree["tree"]:
+        if item.get("type") != "blob":
+            continue
+        path = item.get("path", "")
+        match = re.fullmatch(pattern, path)
+        if match and ".." not in path.split("/"):
+            apps.setdefault(match[1], []).append(path)
+    if not apps:
+        raise ValueError("上游没有返回应用目录")
+    return apps
+
+
+def catalog_category(name):
+    name = name.lower()
+    for category, words in {
+        "影音": ("jellyfin", "emby", "plex", "music", "navidrome", "audiobook"),
+        "存储与下载": ("torrent", "alist", "nextcloud", "file", "download", "aria"),
+        "数据库": ("postgres", "redis", "mariadb", "mysql", "mongo", "influx"),
+        "网络与监控": ("kuma", "nginx", "traefik", "grafana", "proxy", "prometheus"),
+        "开发工具": ("git", "code", "hugo", "cyberchef", "it-tools", "jupyter"),
+    }.items():
+        if any(word in name for word in words):
+            return category
+    return "其他应用"
+
+
+def normalize_stack(source, name, spec):
+    services = spec.get("services") if isinstance(spec, dict) else None
+    if not isinstance(services, dict) or len(services) < 2:
+        return normalize(source, name, spec)
+    if set(spec) - {"services", "name", "version", "x-casaos", "networks", "volumes"}:
+        raise ValueError("模板含尚未支持的项目资源")
+    local_networks = spec.get("networks") or {}
+    panel_network = source == "1panel" and local_networks.get("1panel-network") == {"external": True}
+    if any(value not in ({}, None) for key, value in local_networks.items()
+           if not (panel_network and key == "1panel-network")):
+        raise ValueError("模板需要外部或自定义网络")
+    named_volumes = spec.get("volumes") or {}
+    if any(value not in ({}, None) for value in named_volumes.values()):
+        raise ValueError("模板需要额外的卷驱动")
+    result = {"services": {}}
+    if local_networks:
+        result["networks"] = {key: {} for key in local_networks if not (panel_network and key == "1panel-network")}
+    if named_volumes:
+        result["volumes"] = {key: {} for key in named_volumes}
+    fields, endpoints = {}, []
+    for key, raw in services.items():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", key):
+            raise ValueError("服务名无效")
+        service = dict(raw)
+        ports = service.pop("ports", []) or []
+        dependencies = service.pop("depends_on", [])
+        networks = service.pop("networks", [])
+        healthcheck = service.pop("healthcheck", None)
+        if not isinstance(networks, list) or any(network not in local_networks for network in networks):
+            raise ValueError("模板网络配置暂不支持")
+        if healthcheck is not None and "$" in str(healthcheck):
+            raise ValueError("健康检查使用了未配置的模板变量")
+        service["ports"] = ["18084:80"]
+        persistent = []
+        for mount in service.get("volumes") or []:
+            volume = mount.split(":", 1)[0] if isinstance(mount, str) else ""
+            if volume in named_volumes:
+                persistent.append(mount)
+        service["volumes"] = [m for m in (service.get("volumes") or []) if m not in persistent]
+        form, normalized = normalize(source, key, {"services": {key: service}})
+        form["mounts"] = form.get("mounts", [])
+        fields[key] = form
+        if persistent:
+            normalized["volumes"] = persistent
+        if dependencies:
+            if not isinstance(dependencies, (list, dict)) or any(item not in services for item in dependencies):
+                raise ValueError("依赖指向未知服务")
+            normalized["depends_on"] = dependencies
+        if healthcheck is not None:
+            normalized["healthcheck"] = healthcheck
+        filtered = [network for network in networks if not (panel_network and network == "1panel-network")]
+        if filtered:
+            normalized["networks"] = filtered
+        result["services"][key] = normalized
+        for raw_port in ports:
+            port_meta, _ = normalize(source, key, {"services": {key: {"image": normalized["image"], "ports": [raw_port]}}})
+            endpoints.append({"service": key, "target": port_meta["target"], "port": port_meta["port"]})
+    if not endpoints:
+        raise ValueError("模板需要至少声明一个发布端口")
+    return {"name": name, "category": catalog_category(name), "description": " · ".join(services),
+            "port": endpoints[0]["port"], "stack": fields, "endpoints": endpoints}, result
+
+
+def configured_stack(meta, spec, form, first_port, bind_ip):
+    host = ipaddress.ip_address(bind_ip)
+    address = f"[{host}]" if host.version == 6 else str(host)
+    for key, fields in meta["stack"].items():
+        values = {field: form.get(key + "_" + field, "")
+                  for field in ("mount_" + str(i) for i in range(len(fields["mounts"])))}
+        values.update({"env_" + name: form.get(key + "_env_" + name, default)
+                       for name, default in fields["env"].items()})
+        service = spec["services"][key]
+        configured = yaml.safe_load(configured_spec(fields, service, values, first_port, bind_ip))["services"]["web"]
+        configured.pop("ports")
+        if fields["mounts"] and service.get("volumes"):
+            configured["volumes"] = service["volumes"] + configured["volumes"]
+        spec["services"][key] = configured
+    used = set()
+    for i, endpoint in enumerate(meta["endpoints"]):
+        raw = str(first_port) if i == 0 else form.get(f"port_{i}", "")
+        if not raw.isascii() or not raw.isdecimal() or not 1 <= int(raw) <= 65535 or int(raw) in used:
+            raise ValueError("请为每个发布端口填写不同的有效宿主机端口")
+        used.add(int(raw))
+        spec["services"][endpoint["service"]].setdefault("ports", []).append(f"{address}:{int(raw)}:{endpoint['target']}")
+    return yaml.safe_dump(spec, sort_keys=False)
