@@ -153,3 +153,27 @@ volumes:
             self.assertEqual(notify.call_count,3)
             deploy.side_effect = [RuntimeError("unhealthy"),None]
             self.assertIn("自动恢复",center.stack_action(conn,engine,project,"upgrade",{"tag_web":"2"}))
+
+    def test_snapshot_integrity_and_targets(self):
+        import hashlib
+        import json
+        from project_backups import validated_snapshot, verify_database
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = "a"*32
+            folder = root / key
+            folder.mkdir()
+            archive = folder / "mount-0.tar.gz"
+            archive.write_bytes(b"backup")
+            target = {"type":"volume","source":"test-volume"}
+            metadata = {"mounts":[dict(target,file=archive.name,sha256=hashlib.sha256(b"backup").hexdigest())],
+                        "database":None}
+            (folder/"manifest.json").write_text(json.dumps(metadata),encoding="utf-8")
+            self.assertEqual(validated_snapshot(root,key,[target],None,"")[0],folder)
+            with self.assertRaises(ValueError):
+                validated_snapshot(root,key,[dict(target,source="another")],None,"")
+            archive.write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                validated_snapshot(root,key,[target],None,"")
+            with self.assertRaises(ValueError):
+                verify_database("mysql")
