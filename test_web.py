@@ -65,3 +65,24 @@ services:
         self.assertEqual((metadata["name"], source), ("Demo App", "CasaOS"))
         self.assertEqual(center.preview(spec), [("web", "example:1", ["${APP_PORT}:80"], 0)])
 
+
+    def test_online_install_configuration(self):
+        from online_store import normalize, configured_spec
+        import yaml
+        meta, service = normalize("1panel", "demo", yaml.safe_load("""
+networks:
+  1panel-network: {external: true}
+services:
+  demo:
+    image: example:2
+    networks: [1panel-network]
+    ports: ["${PANEL_APP_PORT_HTTP}:8080"]
+    volumes: ["./data:/data"]
+    environment: {TZ: "${TZ}"}
+"""))
+        result = yaml.safe_load(configured_spec(meta, service, {"env_TZ":"Asia/Shanghai","mount_0":"/srv/demo"}, 19000, "127.0.0.1"))["services"]["web"]
+        self.assertEqual(result["ports"], ["127.0.0.1:19000:8080"])
+        self.assertEqual(result["environment"], {"TZ":"Asia/Shanghai"})
+        self.assertEqual(result["volumes"][0]["source"], "/srv/demo")
+        with self.assertRaises(ValueError):
+            configured_spec(meta,service,{"mount_0":"../data"},19000,"127.0.0.1")
