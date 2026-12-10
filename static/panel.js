@@ -10,6 +10,7 @@ const confirmations = {
 };
 const pendingLabels = {
   "/store/sync": "正在同步应用目录与官方资料…",
+  "/store/sync-fnos": "正在读取飞牛社区应用目录…",
   "/store/import": "正在读取安装模板…",
   "/backups/create": "正在备份数据库和数据卷…",
   "/backups/restore": "正在校验备份和恢复数据…",
@@ -83,6 +84,11 @@ function render() {
     const search = byId("search").value.trim().toLocaleLowerCase();
     const category = byId("category").value;
     const source = byId("store-source").value;
+    if (view === "store") {
+      for (const tab of section.querySelectorAll("[data-category-choice]")) {
+        tab.setAttribute("aria-pressed", String(tab.dataset.categoryChoice === category));
+      }
+    }
     const cards = [...section.querySelectorAll(".card")];
     const matches = cards.filter(card => {
       if (!card.textContent.toLocaleLowerCase().includes(search)) return false;
@@ -219,6 +225,11 @@ document.addEventListener("click", event => {
   }
   if (button.dataset.open) byId(button.dataset.open)?.showModal();
   if (button.hasAttribute("data-close")) button.closest("dialog")?.close();
+  if (button.hasAttribute("data-category-choice")) {
+    byId("category").value = button.dataset.categoryChoice;
+    storePage = 1;
+    render();
+  }
   if (button.dataset.page) {
     storePage += Number(button.dataset.page);
     render();
