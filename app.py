@@ -67,6 +67,7 @@ def home():
     client = docker.from_env()
     rows = []
     projects = {}
+    inventory = {}
     try:
         for c in client.containers.list(all=True):
             ports = c.attrs["NetworkSettings"].get("Ports") or {}
@@ -76,6 +77,16 @@ def home():
             entry = lan if local else wan
             rows.append((c.name, c.status, lan, wan, entry))
             project = c.labels.get("com.docker.compose.project", "")
+            image = c.attrs.get("Config", {}).get("Image", "")
+            bindings = [
+                (binding.get("HostIp", ""), binding["HostPort"], target)
+                for target, published in ports.items()
+                for binding in (published or [])
+                if binding.get("HostPort")
+            ]
+            inventory.setdefault(project or c.name, []).append(
+                (c.name, c.status, image, sorted(bindings))
+            )
             if project.startswith("center-"):
                 key = project.removeprefix("center-")
                 projects.setdefault(key, "")
@@ -90,7 +101,7 @@ def home():
         policies = dict(conn.execute("SELECT name,mode FROM policies"))
         for (project,) in conn.execute("SELECT project FROM managed"):
             projects.setdefault(project.removeprefix("center-"), "")
-    return render_template("index.html", projects=projects, rows=sorted(rows), apps=apps, checks=checks, policies=policies)
+    return render_template("index.html", projects=projects, inventory=inventory, rows=sorted(rows), apps=apps, checks=checks, policies=policies)
 
 
 @app.post("/links")
