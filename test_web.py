@@ -234,3 +234,20 @@ volumes:
         web = compose["services"]["web"]
         self.assertEqual(web["ports"],["127.0.0.1:18185:5006"])
         self.assertEqual(web["volumes"][0]["source"],"/opt/actual-data")
+
+        client = center.app.test_client()
+        auth = {"Authorization": "Basic YWRtaW46dGVzdC1vbmx5"}
+        listings = {"actual-budget": [path], "other": ["unused"]}
+        metadata = {name: {"version": "26.12.0"} for name in listings}
+        with patch("app.docker.from_env") as engine:
+            engine.return_value.containers.list.return_value = []
+            client.get("/", headers=auth)
+        with client.session_transaction() as session:
+            csrf = session["csrf"]
+        with patch("app.fnos_catalog", return_value=(listings, metadata)):
+            response = client.post("/store/sync-fnos", headers=auth, data={"csrf": csrf})
+            self.assertEqual(response.status_code, 302)
+        with patch("online_store.urlopen", return_value=BytesIO(recipe)):
+            response = client.post("/store/import", headers=auth,
+                                   data={"csrf": csrf, "source": "fnos", "path": path})
+            self.assertIn("configure=fnos-actual-budget", response.location)
