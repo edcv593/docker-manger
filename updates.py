@@ -40,5 +40,17 @@ def check(container):
     ref = container.attrs["Config"]["Image"]
     if ref.startswith("sha256:") or "@" in ref:
         return "固定摘要", ""
-    remote = config_digest(json.loads(cli(["manifest", "inspect", "--verbose", ref])), container.image.attrs)
-    return ("已是当前版本" if container.image.id == remote else "有更新"), remote
+    image = container.image
+    remote = config_digest(json.loads(cli(["manifest", "inspect", "--verbose", ref])), image.attrs)
+    local = image.id
+    descriptor = image.attrs.get("Descriptor") or {}
+    if descriptor.get("digest") == local and descriptor.get("mediaType") in {
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    }:
+        repository = ref.rsplit(":", 1)[0] if ":" in ref.rsplit("/", 1)[-1] else ref
+        installed = json.loads(cli(["manifest", "inspect", "--verbose", repository + "@" + local]))
+        local = config_digest(installed, image.attrs)
+    return ("已是当前版本" if local == remote else "有更新"), remote
