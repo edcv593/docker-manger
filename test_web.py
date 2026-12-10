@@ -177,3 +177,40 @@ volumes:
                 validated_snapshot(root,key,[target],None,"")
             with self.assertRaises(ValueError):
                 verify_database("mysql")
+
+    def test_backup_bundle_round_trip(self):
+        from hashlib import sha256
+        from io import BytesIO
+        import json
+        from project_backups import export_bundle, stage_bundle
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = "b"*32
+            folder = root / key
+            folder.mkdir()
+            archive = folder / "mount-0.tar.gz"
+            archive.write_bytes(b"volume data")
+            metadata = {"mounts":[{"file":archive.name,"sha256":sha256(b"volume data").hexdigest()}],"database":None}
+            (folder/"manifest.json").write_text(json.dumps(metadata),encoding="utf-8")
+            output = BytesIO()
+            export_bundle(root,key,"test-project",b"test-key",output)
+            raw = output.getvalue()
+            imported = stage_bundle(root,"test-project",b"test-key",BytesIO(raw),10000)
+            self.assertEqual((root/imported/archive.name).read_bytes(), b"volume data")
+            with self.assertRaises(ValueError):
+                stage_bundle(root,"different-project",b"test-key",BytesIO(raw),10000)
+            with self.assertRaises(ValueError):
+                stage_bundle(root,"test-project",b"different-key",BytesIO(raw),10000)
+
+    def test_due_backup_only_runs_once(self):
+        from unittest.mock import Mock
+        project = "test-schedule"
+        with center.status_db() as conn:
+            conn.execute("INSERT INTO managed VALUES(?,?,?)",(project,19000,"services: {}"))
+            conn.execute("INSERT INTO backup_plans VALUES(?,?,?,?,?)",(project,24,7,True,100))
+        with patch("app.docker.from_env",return_value=Mock()), patch("app.make_backup") as backup:
+            center.run_due_backups(101)
+            center.run_due_backups(102)
+            backup.assert_called_once()
+        with center.status_db() as conn:
+            self.assertEqual(conn.execute("SELECT next_run FROM backup_plans WHERE project=?",(project,)).fetchone()[0],86501)

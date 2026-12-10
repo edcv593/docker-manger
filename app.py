@@ -7,10 +7,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import docker
-from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, redirect, render_template, request, send_file, session, url_for
 from online_store import catalog_category, catalog_index, catalog_metadata, configured_spec, configured_stack, fetch_template
 
 app = Flask(__name__)
+BACKUP_BUNDLE_LIMIT = int(os.getenv("BACKUP_UPLOAD_LIMIT_BYTES", str(1024**3)))
+app.config["MAX_CONTENT_LENGTH"] = BACKUP_BUNDLE_LIMIT + 1048576
 app.add_template_filter(catalog_category, "catalog_type")
 data = Path(os.getenv("DATA_DIR", "/data"))
 data.mkdir(exist_ok=True)
@@ -115,12 +117,14 @@ def home():
         backup_controls = {}
         backup_settings = {row[0]: row[1:] for row in conn.execute(
             "SELECT project,db_container,db_name,auto,state FROM backup_settings")}
+        backup_plans = {project:(hours,keep,alert,time.strftime("%Y-%m-%d %H:%M:%S UTC",time.gmtime(due)) if due else "")
+                        for project,hours,keep,alert,due in conn.execute(
+                            "SELECT project,hours,keep_count,alert,next_run FROM backup_plans")}
         backup_history = {}
         for project,key,created,kind in conn.execute(
             "SELECT project,key,created,kind FROM backups ORDER BY created DESC"):
             records = backup_history.setdefault(project, [])
-            if len(records) < 12:
-                records.append((key, time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(created)), kind))
+            records.append((key, time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(created)), kind))
         settings = {row[0]: row[1:] for row in conn.execute(
             "SELECT project,mode,state,rollback_spec IS NOT NULL,notification FROM stack_updates")}
         for project, spec in conn.execute("SELECT project,spec FROM managed"):
@@ -139,7 +143,7 @@ def home():
                         {category for _,name,_,meta in listings
                          for category in (meta.get("categories") or ["未分类"])})
 
-    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
+    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
 
 
 @app.post("/links")
@@ -251,7 +255,7 @@ from urllib.request import Request, urlopen
 from sources import portable_sources
 from updates import check, cli
 from project_updates import image_spec, pin_snapshot, service_containers
-from project_backups import apply_snapshot, backup_targets, quiesce, validated_snapshot, verify_database, write_snapshot
+from project_backups import apply_snapshot, backup_targets, export_bundle, quiesce, stage_bundle, validated_snapshot, verify_database, write_snapshot
 
 operations = threading.Lock()
 worker_started = False
@@ -266,6 +270,7 @@ def status_db():
     CREATE TABLE IF NOT EXISTS store_metadata(source TEXT, name TEXT, meta TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS online_templates(key TEXT PRIMARY KEY, source TEXT, meta TEXT, spec TEXT);
     CREATE TABLE IF NOT EXISTS backup_settings(project TEXT PRIMARY KEY, db_container TEXT, db_name TEXT, auto INTEGER, state TEXT);
+    CREATE TABLE IF NOT EXISTS backup_plans(project TEXT PRIMARY KEY, hours INTEGER NOT NULL, keep_count INTEGER NOT NULL, alert INTEGER NOT NULL, next_run INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS backups(project TEXT, key TEXT, created INTEGER, kind TEXT, PRIMARY KEY(project,key));
     CREATE TABLE IF NOT EXISTS stack_updates(project TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual', state TEXT NOT NULL DEFAULT '未检查', rollback_spec TEXT, rollback_source TEXT, notified TEXT, notification TEXT);
     CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
@@ -387,18 +392,128 @@ def record_snapshot(conn, engine, project, root, mounts, db_container, database,
     return key
 
 
+def read_bound(raw, low, high):
+    if not raw.isascii() or not raw.isdecimal() or not low <= int(raw) <= high:
+        raise ValueError(f"请输入 {low} 到 {high} 之间的整数")
+    return int(raw)
+
+
+def bundle_secret():
+    key = data / "backup-bundle.key"
+    if not key.exists():
+        with os.fdopen(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+            stream.write(os.urandom(32))
+    secret = key.read_bytes()
+    if len(secret) != 32:
+        raise ValueError("备份包签名密钥无效")
+    return secret
+
+
+def prune_backups(conn, project, root):
+    import re
+    import shutil
+    plan = conn.execute("SELECT keep_count FROM backup_plans WHERE project=?", (project,)).fetchone()
+    if not plan:
+        return
+    obsolete = conn.execute(
+        "SELECT key FROM backups WHERE project=? ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET ?",
+        (project, plan[0]),
+    ).fetchall()
+    for (key,) in obsolete:
+        folder = root / key
+        if not re.fullmatch(r"[a-f0-9]{32}", key) or folder.is_symlink():
+            continue
+        try:
+            if folder.exists():
+                shutil.rmtree(folder)
+        except OSError:
+            app.logger.warning("备份保留清理失败：%s", project)
+            continue
+        conn.execute("DELETE FROM backups WHERE project=? AND key=?", (project,key))
+    conn.commit()
+
+
+def backup_failed(conn, project, kind):
+    set_backup_state(conn, project, f"{kind}备份失败")
+    plan = conn.execute("SELECT alert FROM backup_plans WHERE project=?", (project,)).fetchone()
+    if plan and plan[0]:
+        try:
+            if not notify(f"{project}：{kind}备份失败"):
+                app.logger.warning("未配置备份通知渠道：%s", project)
+        except Exception:
+            app.logger.warning("备份失败通知投递失败：%s", project)
+
+
+@app.get("/backups/download")
+def download_backup():
+    import tempfile
+    import tarfile
+    project, key = request.args.get("project", ""), request.args.get("snapshot", "")
+    with operations, status_db() as conn:
+        if not conn.execute("SELECT 1 FROM backups WHERE project=? AND key=?", (project,key)).fetchone():
+            abort(404)
+        stream = tempfile.TemporaryFile(dir=data)
+        try:
+            export_bundle(backup_root(project), key, project, bundle_secret(), stream)
+            stream.seek(0)
+        except (OSError, ValueError, tarfile.TarError):
+            stream.close()
+            abort(409, "无法读取备份包")
+    response = send_file(stream, mimetype="application/x-tar", as_attachment=True,
+                         download_name=f"{project}-{key}.tar")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def run_due_backups(now):
+    with status_db() as conn:
+        due = [project for (project,) in conn.execute(
+            "SELECT project FROM backup_plans WHERE hours>0 AND next_run<=?", (now,))]
+    for project in due:
+        with operations, status_db() as conn:
+            plan = conn.execute("SELECT hours,next_run FROM backup_plans WHERE project=?", (project,)).fetchone()
+            if not plan or not plan[0] or plan[1] > now:
+                continue
+            conn.execute("UPDATE backup_plans SET next_run=? WHERE project=?", (now + plan[0]*3600,project))
+            conn.commit()
+            managed = conn.execute("SELECT project,port,spec FROM managed WHERE project=?", (project,)).fetchone()
+            if not managed:
+                continue
+            try:
+                engine = docker.from_env()
+            except Exception:
+                backup_failed(conn, project, "定时")
+                continue
+            try:
+                make_backup(conn, engine, managed, "定时")
+            except Exception:
+                app.logger.warning("定时备份失败：%s", project)
+            finally:
+                engine.close()
+
+
+def backup_schedule():
+    while True:
+        try:
+            run_due_backups(int(time.time()))
+        except Exception:
+            app.logger.exception("检查备份计划失败")
+        time.sleep(30)
+
+
 def make_backup(conn, engine, managed, kind):
     project, _, spec = managed
     db_name, database, _ = backup_configuration(conn, project)
-    containers, db_container, mounts = backup_targets(engine, project, spec, db_name, database)
-    root = backup_root(project)
     try:
+        containers, db_container, mounts = backup_targets(engine, project, spec, db_name, database)
+        root = backup_root(project)
         with quiesce(containers, db_container):
             key = record_snapshot(conn, engine, project, root, mounts, db_container, database, kind)
     except Exception:
-        set_backup_state(conn, project, "备份失败")
+        backup_failed(conn, project, kind)
         raise
     set_backup_state(conn, project, "备份完成")
+    prune_backups(conn, project, root)
     return key
 
 
@@ -440,12 +555,13 @@ def restore_backup(conn, engine, managed, key):
             except Exception:
                 state = "恢复失败，需使用恢复前备份"
     set_backup_state(conn, project, state)
+    prune_backups(conn, project, root)
     return state
 
 
 @app.post("/backups/<action>")
 def project_backup_action(action):
-    if action not in {"policy", "create", "restore"}:
+    if action not in {"policy", "plan", "create", "restore", "import"}:
         abort(404)
     if action == "restore" and request.form.get("confirm") != "yes":
         abort(400, "请确认使用快照覆盖项目数据")
@@ -468,6 +584,23 @@ def project_backup_action(action):
                              db_name=excluded.db_name,auto=excluded.auto""",
                              (project, container, database, auto, ""))
                 message = "备份设置已保存"
+            elif action == "plan":
+                hours = read_bound(request.form.get("hours", "0"), 0, 8760)
+                keep = read_bound(request.form.get("keep", "7"), 1, 200)
+                conn.execute("INSERT OR REPLACE INTO backup_plans VALUES(?,?,?,?,?)",
+                             (project, hours, keep, request.form.get("alert") == "yes",
+                              int(time.time()) + hours*3600 if hours else 0))
+                message = "备份计划已保存"
+            elif action == "import":
+                stream = request.files.get("bundle")
+                if stream is None:
+                    raise ValueError("请选择备份包")
+                root = backup_root(project)
+                key = stage_bundle(root, project, bundle_secret(), stream.stream, BACKUP_BUNDLE_LIMIT)
+                conn.execute("INSERT INTO backups VALUES(?,?,?,?)", (project,key,int(time.time()),"导入"))
+                conn.commit()
+                prune_backups(conn, project, root)
+                message = "备份包已导入，可从恢复点列表选择恢复"
             elif action == "create":
                 make_backup(conn, engine, managed, "手动")
                 message = "备份完成"
@@ -630,4 +763,5 @@ def start_scheduler():
     with worker_lock:
         if not worker_started:
             threading.Thread(target=schedule, daemon=True).start()
+            threading.Thread(target=backup_schedule, daemon=True).start()
             worker_started = True

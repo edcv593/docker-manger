@@ -65,8 +65,16 @@ img.icon{object-fit:contain;padding:5px}</style></head><body>
 <label>数据库名<input name="db_name" value="{{backup[1]}}" placeholder="可选"></label>
 <label><span><input type="checkbox" name="auto" value="yes" {% if backup[2] %}checked{% endif %}> 更新前自动备份</span></label>
 <button>保存备份设置</button></form>
+{% set plan = backup_plans.get(project,(0,7,1,0)) %}
+<form method="post" action="/backups/plan">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
+<label>备份间隔（小时，0 为关闭）<input name="hours" type="number" min="0" max="8760" value="{{plan[0]}}" required></label>
+<label>保留最近份数<input name="keep" type="number" min="1" max="200" value="{{plan[1]}}" required></label>
+<label><span><input type="checkbox" name="alert" value="yes" {% if plan[2] %}checked{% endif %}> 发送备份失败通知</span></label>
+<button>保存计划</button>{% if plan[3] %}<p class="meta">下次备份 {{plan[3]}}</p>{% endif %}</form>
+<form method="post" action="/backups/import" enctype="multipart/form-data">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
+<label>导入本项目备份包<input type="file" name="bundle" accept=".tar" required></label><button>导入备份</button></form>
 <form method="post" action="/backups/create">{{csrf()}}<input type="hidden" name="project" value="{{project}}"><button>立即备份</button></form>
-{% if snapshots %}<form method="post" action="/backups/restore">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
+{% if snapshots %}<ul>{% for key,date,kind in snapshots %}<li>{{date}} · {{kind}} <a href="{{url_for('download_backup',project=project,snapshot=key)}}">下载备份</a></li>{% endfor %}</ul><form method="post" action="/backups/restore">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
 <label>恢复点<select name="snapshot">{% for key,date,kind in snapshots %}<option value="{{key}}">{{date}} · {{kind}}</option>{% endfor %}</select></label>
 <label><span><input type="checkbox" name="confirm" value="yes" required> 确认用选定备份覆盖项目数据</span></label>
 <button>恢复数据</button></form>{% endif %}
