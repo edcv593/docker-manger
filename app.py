@@ -111,8 +111,14 @@ def home():
                         LEFT JOIN store_metadata m ON i.source=m.source AND i.name=m.name
                         ORDER BY lower(i.name),i.source
                     """)]
-        for (project,) in conn.execute("SELECT project FROM managed"):
+        stack_controls = {}
+        settings = {row[0]: row[1:] for row in conn.execute(
+            "SELECT project,mode,state,rollback_spec IS NOT NULL,notification FROM stack_updates")}
+        for project, spec in conn.execute("SELECT project,spec FROM managed"):
             projects.setdefault(project.removeprefix("center-"), "")
+            services = yaml.safe_load(spec)["services"]
+            if len(services) > 1:
+                stack_controls[project] = (settings.get(project, ("manual", "未检查", False, "")), services)
     official = {source + "-" + name.lower().replace("_", "-"): meta for source,name,_,meta in listings}
     for key, app_info in apps:
         meta = official.get(key, {})
@@ -123,7 +129,7 @@ def home():
                         {category for _,name,_,meta in listings
                          for category in (meta.get("categories") or ["未分类"])})
 
-    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
+    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
 
 
 @app.post("/links")
@@ -234,6 +240,7 @@ import time
 from urllib.request import Request, urlopen
 from sources import portable_sources
 from updates import check, cli
+from project_updates import image_spec, pin_snapshot, service_containers
 
 operations = threading.Lock()
 worker_started = False
@@ -247,6 +254,7 @@ def status_db():
     CREATE TABLE IF NOT EXISTS store_index(source TEXT, name TEXT, paths TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS store_metadata(source TEXT, name TEXT, meta TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS online_templates(key TEXT PRIMARY KEY, source TEXT, meta TEXT, spec TEXT);
+    CREATE TABLE IF NOT EXISTS stack_updates(project TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual', state TEXT NOT NULL DEFAULT '未检查', rollback_spec TEXT, rollback_source TEXT, notified TEXT, notification TEXT);
     CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS checks(name TEXT PRIMARY KEY, state TEXT, detail TEXT, successful INTEGER, notified TEXT);
     """)
@@ -258,7 +266,7 @@ def managed_project(conn, container):
     return conn.execute("SELECT project,port,spec FROM managed WHERE project=?", (project,)).fetchone()
 
 
-def deploy(project, port, spec, pull):
+def deploy(project, port, spec, pull, offline=False):
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "compose.yaml"
@@ -266,7 +274,10 @@ def deploy(project, port, spec, pull):
         args = ["compose", "-p", project, "-f", str(file)]
         if pull:
             cli(args + ["pull"], port=port, timeout=300)
-        cli(args + ["up", "-d", "--wait", "--wait-timeout", "90"], port=port, timeout=300)
+        up = args + ["up", "-d", "--wait", "--wait-timeout", "90"]
+        if offline:
+            up += ["--pull", "never"]
+        cli(up, port=port, timeout=300)
 
 
 def notify(message):
@@ -339,16 +350,131 @@ def update_action(action):
     return redirect("/")
 
 
+def stack_notice(conn, project, message, event):
+    delivered = ""
+    try:
+        if notify(project + "：" + message):
+            delivered = "已发送"
+            conn.execute("UPDATE stack_updates SET notified=? WHERE project=?", (event, project))
+        else:
+            delivered = "未配置通知渠道"
+    except Exception:
+        delivered = "通知投递失败"
+    conn.execute("UPDATE stack_updates SET notification=? WHERE project=?", (delivered, project))
+    conn.commit()
+
+
+def stack_action(conn, engine, project, action, fields=None):
+    managed = conn.execute("SELECT port,spec FROM managed WHERE project=?", (project,)).fetchone()
+    if not managed or len(yaml.safe_load(managed[1])["services"]) < 2:
+        return "项目不支持整组更新"
+    port, source = managed
+    conn.execute("INSERT OR IGNORE INTO stack_updates(project) VALUES(?)", (project,))
+    mode, state, saved, saved_source, notified = conn.execute(
+        "SELECT mode,state,rollback_spec,rollback_source,notified FROM stack_updates WHERE project=?",
+        (project,),
+    ).fetchone()
+    if action == "policy":
+        mode = fields.get("mode")
+        if mode in {"auto", "manual", "locked"}:
+            conn.execute("UPDATE stack_updates SET mode=? WHERE project=?", (mode, project))
+            return "项目更新策略已保存"
+        return "更新策略无效"
+    if mode == "locked" and action == "upgrade":
+        return "项目已锁定"
+    if state in {"正在更新", "正在回滚", "恢复失败"} and action not in {"rollback", "policy"}:
+        return "上次项目变更未确认完成，请先回滚"
+    if action == "rollback" and not saved:
+        return "没有可用的回滚点"
+    current = None
+    try:
+        containers = service_containers(engine, project, source)
+        if action != "rollback":
+            tags = {name: fields.get("tag_"+name, "").strip() for name in containers} if fields else {}
+            changed_tags = {name: tag for name, tag in tags.items() if tag}
+            target = image_spec(source, changed_tags)
+            if not changed_tags:
+                services = yaml.safe_load(source)["services"]
+                changes = [(name, digest) for name,c in containers.items()
+                           for status,digest in [check(c, services[name]["image"])] if status == "有更新"]
+                if not changes:
+                    conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("已是当前版本", project))
+                    return "项目已是当前版本"
+                event = json.dumps(sorted(changes))
+                if action == "check" or (action == "scheduled" and mode != "auto"):
+                    conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("有更新", project))
+                    if event != notified and mode != "locked":
+                        stack_notice(conn, project, "检测到项目更新", event)
+                    return "检测到项目更新"
+        current = pin_snapshot(source, containers)
+    except Exception:
+        if action != "rollback":
+            conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("检查或创建回滚点失败", project))
+            return "检查或创建回滚点失败，请核对仓库和容器状态"
+    rolling_back = action == "rollback"
+    if not rolling_back:
+        conn.execute("UPDATE stack_updates SET rollback_spec=?,rollback_source=?,state=? WHERE project=?",
+                     (current, source, "正在更新", project))
+    else:
+        conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("正在回滚", project))
+    conn.commit()
+    try:
+        deploy(project, port, saved if rolling_back else target, pull=not rolling_back, offline=rolling_back)
+    except Exception:
+        try:
+            if current is None:
+                raise RuntimeError("没有可恢复的完整运行镜像")
+            deploy(project, port, current, pull=False, offline=True)
+            failure = "回滚失败，已恢复原运行镜像" if rolling_back else "更新失败，已自动恢复原运行镜像"
+            conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (failure, project))
+        except Exception:
+            failure = "恢复失败"
+            conn.execute("UPDATE stack_updates SET state=?,rollback_spec=?,rollback_source=? WHERE project=?",
+                         (failure, current or saved, source if current else saved_source, project))
+        stack_notice(conn, project, failure, failure)
+        return failure
+    completed = "回滚完成" if rolling_back else "更新完成"
+    conn.execute("UPDATE managed SET spec=? WHERE project=?", (saved_source if rolling_back else target, project))
+    conn.execute("UPDATE stack_updates SET state=?,rollback_spec=?,rollback_source=? WHERE project=?",
+                 (completed, current, source, project))
+    if rolling_back:
+        conn.execute("UPDATE stack_updates SET mode='manual' WHERE project=?", (project,))
+    conn.commit()
+    stack_notice(conn, project, completed, completed)
+    return completed
+
+
+@app.post("/projects/<action>")
+def project_action(action):
+    if action not in {"policy", "check", "upgrade", "rollback"}:
+        abort(404)
+    engine = docker.from_env()
+    try:
+        with operations, status_db() as conn:
+            message = stack_action(conn, engine, request.form["project"], action, request.form)
+        flash(message)
+    finally:
+        engine.close()
+    return redirect("/#workbench")
+
+
 def schedule():
-    interval = max(900, int(os.getenv("CHECK_INTERVAL_SECONDS", "86400")))
+    interval = max(30, int(os.getenv("CHECK_INTERVAL_SECONDS", "86400")))
     while True:
         time.sleep(interval)
         client = None
         try:
             client = docker.from_env()
-            for c in client.containers.list(all=True):
+            with status_db() as conn:
+                projects = {project for project,spec in conn.execute("SELECT project,spec FROM managed")
+                            if len(yaml.safe_load(spec)["services"]) > 1}
+            for project in sorted(projects):
                 with operations, status_db() as conn:
-                    inspect_one(conn,c,"scheduled")
+                    stack_action(conn, client, project, "scheduled")
+            for c in client.containers.list(all=True):
+                if c.labels.get("com.docker.compose.project") not in projects:
+                    with operations, status_db() as conn:
+                        inspect_one(conn,c,"scheduled")
         except Exception:
             app.logger.warning("定时检查未完成")
         finally:
