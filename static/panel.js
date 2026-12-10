@@ -1,0 +1,256 @@
+"use strict";
+
+const labels = { installed: "已安装", store: "应用商店", workbench: "工作台" };
+const PAGE_SIZE = 24;
+const confirmations = {
+  "/projects/upgrade": ["确认更新项目", "更新会重新创建需要变更的服务，期间访问可能短暂中断。"],
+  "/projects/rollback": ["确认回滚镜像", "项目将使用上一个恢复点的镜像和配置。此操作不恢复数据库或数据卷。"],
+  "/updates/upgrade": ["确认更新容器", "更新会重新创建容器，期间访问可能短暂中断。"],
+  "/backups/restore": ["确认恢复数据", "选中的备份将覆盖当前数据。面板会先保存一份恢复前备份。"],
+};
+const pendingLabels = {
+  "/store/sync": "正在同步应用目录与官方资料…",
+  "/store/import": "正在读取安装模板…",
+  "/backups/create": "正在备份数据库和数据卷…",
+  "/backups/restore": "正在校验备份和恢复数据…",
+  "/backups/import": "正在上传并校验备份包…",
+  "/projects/upgrade": "正在更新镜像并等待服务就绪…",
+  "/projects/rollback": "正在回滚镜像…",
+  "/projects/check": "正在查询镜像仓库…",
+  "/updates/check": "正在查询镜像仓库…",
+};
+
+let storePage = 1;
+let busy = false;
+
+function byId(id) {
+  return document.getElementById(id);
+}
+
+function activeView() {
+  const hash = location.hash.slice(1);
+  return Object.hasOwn(labels, hash) ? hash : "installed";
+}
+
+function showNotice(lines, tone, dialog = null) {
+  const target = dialog
+    ? dialog.querySelector(".dialog-notice") || createDialogNotice(dialog)
+    : byId("page-notice");
+  target.replaceChildren(...lines.map(line => {
+    const item = document.createElement("div");
+    item.textContent = line;
+    return item;
+  }));
+  target.dataset.tone = tone;
+  target.classList.toggle("progress", tone === "progress");
+  target.hidden = false;
+}
+
+function createDialogNotice(dialog) {
+  const notice = document.createElement("div");
+  notice.className = "notice dialog-notice";
+  notice.setAttribute("role", "status");
+  notice.setAttribute("aria-live", "polite");
+  dialog.firstElementChild.after(notice);
+  return notice;
+}
+
+function flashFeedback(dialog = null) {
+  const source = byId("server-feedback");
+  const items = [...source.children];
+  if (!items.length) return false;
+  const tone = items.some(item => item.dataset.tone === "error") ? "error" :
+    items.some(item => item.dataset.tone === "success") ? "success" : "info";
+  const lines = items.map(item => item.textContent);
+  showNotice(lines, tone);
+  if (dialog) showNotice(lines, tone, dialog);
+  source.replaceChildren();
+  return true;
+}
+
+function render() {
+  const view = activeView();
+  byId("view-title").textContent = labels[view];
+  for (const link of document.querySelectorAll(".nav")) {
+    const current = link.hash === "#" + view;
+    link.classList.toggle("active", current);
+    if (current) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  for (const section of document.querySelectorAll("main > section")) {
+    section.hidden = section.id !== view;
+    if (section.hidden) continue;
+    const search = byId("search").value.trim().toLocaleLowerCase();
+    const category = byId("category").value;
+    const source = byId("store-source").value;
+    const cards = [...section.querySelectorAll(".card")];
+    const matches = cards.filter(card => {
+      if (!card.textContent.toLocaleLowerCase().includes(search)) return false;
+      return view !== "store" || (
+        (!source || card.dataset.source === source) &&
+        (!category || JSON.parse(card.dataset.category).includes(category))
+      );
+    });
+    for (const card of cards) card.hidden = true;
+    if (view === "store") {
+      const count = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+      storePage = Math.min(storePage, count);
+      matches.slice((storePage - 1) * PAGE_SIZE, storePage * PAGE_SIZE).forEach(card => { card.hidden = false; });
+      byId("store-count").textContent = matches.length + " 个应用";
+      byId("page-count").textContent = storePage + " / " + count;
+      const navigation = byId("store-pages");
+      navigation.hidden = count < 2;
+      navigation.querySelector('[data-page="-1"]').disabled = storePage <= 1;
+      navigation.querySelector('[data-page="1"]').disabled = storePage >= count;
+    } else {
+      matches.forEach(card => { card.hidden = false; });
+    }
+    section.querySelector(".empty").hidden = matches.length > 0;
+  }
+}
+
+function confirmAction(path) {
+  if (!confirmations[path]) return Promise.resolve(true);
+  const modal = byId("confirmation");
+  const [title, message] = confirmations[path];
+  byId("confirm-title").textContent = title;
+  byId("confirm-text").textContent = message;
+  byId("confirm-apply").textContent = title.replace("确认", "");
+  modal.returnValue = "cancel";
+  modal.showModal();
+  return new Promise(resolve => {
+    modal.addEventListener("close", () => resolve(modal.returnValue === "proceed"), { once: true });
+  });
+}
+
+function openRequestedDialog(address) {
+  const key = address.searchParams.get("configure");
+  if (!key) return false;
+  const dialog = [...document.querySelectorAll("dialog[data-app-key]")].find(node => node.dataset.appKey === key);
+  if (!dialog) return false;
+  dialog.showModal();
+  return true;
+}
+
+function resultingView(path, current) {
+  if (path.startsWith("/backups/") || path.startsWith("/projects/")) return "workbench";
+  if (path.startsWith("/store/")) return "store";
+  return current;
+}
+
+async function submit(event) {
+  const form = event.target;
+  if (form.method.toLowerCase() !== "post") return;
+  event.preventDefault();
+  if (busy) return;
+  busy = true;
+  const button = event.submitter;
+  const address = new URL(button?.getAttribute("formaction") || form.action, location.href);
+  const path = address.pathname;
+  let dialog = form.closest("dialog");
+  const current = activeView();
+  const filters = Object.fromEntries(["search", "category", "store-source"].map(id => [id, byId(id).value]));
+  if (!await confirmAction(path)) {
+    busy = false;
+    return;
+  }
+  const originalLabel = button?.textContent;
+  const focus = document.activeElement;
+  try {
+    const data = new FormData(form, button || undefined);
+    if (button) {
+      button.disabled = true;
+      button.textContent = "处理中…";
+    }
+    form.setAttribute("aria-busy", "true");
+    showNotice([pendingLabels[path] || "正在提交，请稍候…"], "progress", dialog);
+    const response = await fetch(address, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      body: form.enctype === "multipart/form-data" ? data : new URLSearchParams(data),
+    });
+    if (!response.ok) {
+      const json = response.headers.get("Content-Type")?.includes("application/json") ? await response.json() : null;
+      const message = json?.message || "服务未能完成操作，请重试。";
+      showNotice([message], "error", dialog);
+      return;
+    }
+    const incoming = new DOMParser().parseFromString(await response.text(), "text/html");
+    const shell = incoming.querySelector(".shell");
+    if (!shell) throw new Error("Unexpected response");
+    const keepDialog = dialog && !path.startsWith("/install/");
+    const dialogId = keepDialog ? dialog.id : null;
+    const responseURL = new URL(response.url);
+    const targetView = responseURL.searchParams.has("configure") ? "store" : resultingView(path,current);
+    document.querySelector(".shell").replaceWith(shell);
+    history.replaceState(null, "", location.pathname + "#" + targetView);
+    for (const [id,value] of Object.entries(filters)) byId(id).value = value;
+    render();
+    dialog = dialogId ? byId(dialogId) : null;
+    if (dialog) dialog.showModal();
+    else openRequestedDialog(responseURL);
+    if (!flashFeedback(dialog) && !responseURL.searchParams.has("configure")) {
+      showNotice(["操作已完成。"], "success", dialog);
+    }
+  } catch {
+    showNotice(["连接中断，结果暂未确认。请刷新页面核对状态后再重试。"], "error", dialog?.isConnected ? dialog : null);
+  } finally {
+    if (button?.isConnected) {
+      button.disabled = false;
+      button.textContent = originalLabel;
+      focus?.focus();
+    }
+    form.removeAttribute("aria-busy");
+    busy = false;
+  }
+}
+
+document.addEventListener("submit", submit);
+document.addEventListener("cancel", event => {
+  if (busy && event.target.id !== "confirmation") event.preventDefault();
+}, true);
+document.addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (!button || button.closest("#confirmation") || busy) return;
+  if (button.dataset.manage) {
+    [...document.querySelectorAll("dialog[data-container]")]
+      .find(node => node.dataset.container === button.dataset.manage)?.showModal();
+  }
+  if (button.dataset.open) byId(button.dataset.open)?.showModal();
+  if (button.hasAttribute("data-close")) button.closest("dialog")?.close();
+  if (button.dataset.page) {
+    storePage += Number(button.dataset.page);
+    render();
+    byId("store-count").scrollIntoView({ block: "nearest" });
+  }
+});
+document.addEventListener("input", event => {
+  const input = event.target;
+  if (input.id === "search") {
+    storePage = 1;
+    render();
+  }
+  if (input.name !== "port") return;
+  const dialog = input.closest("dialog");
+  if (!dialog) return;
+  for (const mapping of dialog.querySelectorAll("[data-port-mapping]")) {
+    mapping.textContent = mapping.dataset.portMapping.replaceAll("$" + "{APP_PORT}", input.validity.valid ? input.value : "待填写");
+  }
+});
+document.addEventListener("change", event => {
+  if (["category","store-source"].includes(event.target.id)) {
+    storePage = 1;
+    render();
+  }
+});
+window.addEventListener("hashchange", () => {
+  byId("page-notice").hidden = true;
+  byId("search").value = "";
+  storePage = 1;
+  render();
+});
+render();
+flashFeedback();
+const initialURL = new URL(location.href);
+if (openRequestedDialog(initialURL)) history.replaceState(null, "", location.pathname + "#store");
