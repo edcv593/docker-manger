@@ -94,8 +94,8 @@ def home():
                     projects[key] = entry
     finally:
         client.close()
-    apps = [(p.parent.name, json.loads(p.read_text(encoding="utf-8"))) for p in sorted(catalog.glob("*/app.json"))]
-    apps.extend((k,v[0]) for k,v in portable_sources(fn_sources).items() if not (catalog/k).exists())
+    apps = [(key, {**meta, "services": preview(spec), "source": source})
+            for key, (meta, spec, source) in store_entries().items()]
     with status_db() as conn:
         checks = {r[0]: r[1:] for r in conn.execute("SELECT name,state,detail FROM checks")}
         policies = dict(conn.execute("SELECT name,mode FROM policies"))
@@ -113,18 +113,37 @@ def save_links():
     return redirect("/")
 
 
+def store_entries():
+    entries = {}
+    for path in sorted(catalog.glob("*/app.json")):
+        compose = path.with_name("compose.yaml")
+        if compose.is_file():
+            entries[path.parent.name] = (
+                json.loads(path.read_text(encoding="utf-8")),
+                compose.read_text(encoding="utf-8"), "内置模板",
+            )
+    for key, (meta, spec) in portable_sources(fn_sources).items():
+        entries.setdefault(key, (meta, spec, "飞牛" if key.startswith("fn-") else "CasaOS"))
+    return entries
+
+
+def preview(spec):
+    return [(name, service.get("image", ""), service.get("ports") or [], len(service.get("volumes") or []))
+            for name, service in yaml.safe_load(spec)["services"].items()]
+
+
 @app.post("/install/<key>")
 def install(key):
-    folder = catalog / key
-    imported = portable_sources(fn_sources).get(key)
-    if folder.parent != catalog or key.startswith(".") or not ((folder / "app.json").is_file() or imported):
+    entry = store_entries().get(key)
+    if entry is None:
         abort(404)
+    _, spec, _ = entry
+
     port = request.form["port"]
     if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
         abort(400)
     with operations, status_db() as conn:
         project = "center-" + key
-        spec = (folder / "compose.yaml").read_text(encoding="utf-8") if (folder / "app.json").is_file() else imported[1]
         existing = conn.execute("SELECT 1 FROM managed WHERE project=?", (project,)).fetchone()
         if existing:
             abort(409)
