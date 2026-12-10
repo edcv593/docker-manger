@@ -47,4 +47,21 @@ class WebFlow(unittest.TestCase):
         file.write_text('services: {web: {image: "demo:1", ports: ["8000:80"]}}')
         self.assertIn("fn-demo",center.portable_sources(center.fn_sources))
         file.write_text('services: {web: {image: demo, privileged: true}}')
-        self.assertEqual(center.portable_sources(center.fn_sources),{})
+        self.assertNotIn("fn-demo", center.portable_sources(center.fn_sources))
+
+    def test_casa_preview(self):
+        path = center.fn_sources / "casa-demo"
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "docker-compose.yml").write_text("""
+x-casaos:
+  title: {en_us: Demo App}
+  category: Utilities
+services:
+  web:
+    image: example:1
+    ports: ["8000:80"]
+""", encoding="utf-8")
+        metadata, spec, source = center.store_entries()["casa-casa-demo"]
+        self.assertEqual((metadata["name"], source), ("Demo App", "CasaOS"))
+        self.assertEqual(center.preview(spec), [("web", "example:1", ["${APP_PORT}:80"], 0)])
+
