@@ -130,3 +130,26 @@ volumes:
             self.assertIn("官方简介",page)
             self.assertIn("https://example.com/icon.svg",page)
             self.assertIn("Developer",page)
+
+    def test_stack_update_and_rollback(self):
+        import yaml
+        from unittest.mock import Mock
+
+        project = "test-stack"
+        spec = yaml.safe_dump({"services":{"web":{"image":"example/web:1"},"api":{"image":"example/api:1"}}})
+        engine = Mock()
+        services = {"web": Mock(), "api": Mock()}
+        pinned = spec.replace("example/", "snapshot/")
+        with center.status_db() as conn, patch("app.service_containers",return_value=services), patch("app.check", return_value=("有更新","sha256:new")), patch("app.pin_snapshot",return_value=pinned), patch("app.deploy") as deploy, patch("app.notify",return_value=True) as notify:
+            conn.execute("INSERT INTO managed VALUES(?,?,?)",(project,19000,spec))
+            self.assertEqual(center.stack_action(conn,engine,project,"scheduled"),"检测到项目更新")
+            deploy.assert_not_called()
+            center.stack_action(conn,engine,project,"policy",{"mode":"auto"})
+            self.assertEqual(center.stack_action(conn,engine,project,"scheduled"),"更新完成")
+            self.assertTrue(deploy.call_args.kwargs["pull"])
+            self.assertEqual(center.stack_action(conn,engine,project,"rollback"),"回滚完成")
+            deploy.assert_called_with(project,19000,pinned,pull=False,offline=True)
+            self.assertEqual(conn.execute("SELECT mode,notification FROM stack_updates WHERE project=?",(project,)).fetchone(),("manual","已发送"))
+            self.assertEqual(notify.call_count,3)
+            deploy.side_effect = [RuntimeError("unhealthy"),None]
+            self.assertIn("自动恢复",center.stack_action(conn,engine,project,"upgrade",{"tag_web":"2"}))
