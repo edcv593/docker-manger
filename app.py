@@ -7,7 +7,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import docker
-from flask import Flask, abort, redirect, render_template, request, session
+from flask import Flask, abort, flash, redirect, render_template, request, session
+from online_store import configured_spec, fetch_template
 
 app = Flask(__name__)
 data = Path(os.getenv("DATA_DIR", "/data"))
@@ -62,7 +63,8 @@ def safe_link(value):
 def home():
     lan_host = os.environ["LAN_HOST"]
     local = urlsplit(request.host_url).hostname == lan_host
-    with db() as conn:
+    with status_db() as conn:
+        managed_ports = dict(conn.execute("SELECT project,port FROM managed"))
         links = {n: (l, w) for n, l, w in conn.execute("SELECT * FROM links")}
     client = docker.from_env()
     rows = []
@@ -70,13 +72,16 @@ def home():
     inventory = {}
     try:
         for c in client.containers.list(all=True):
+            project = c.labels.get("com.docker.compose.project", "")
             ports = c.attrs["NetworkSettings"].get("Ports") or {}
             web = [v[0]["HostPort"] for k, v in ports.items() if v and k in {"80/tcp","8080/tcp","8096/tcp","3000/tcp"}]
+            managed_port = str(managed_ports.get(project, ""))
+            if managed_port and any(item.get("HostPort") == managed_port for items in ports.values() for item in (items or [])):
+                web = [managed_port]
             lan, wan = links.get(c.name, ("", ""))
             lan = lan or (f"http://{lan_host}:{web[0]}" if len(web) == 1 else "")
             entry = lan if local else wan
             rows.append((c.name, c.status, lan, wan, entry))
-            project = c.labels.get("com.docker.compose.project", "")
             image = c.attrs.get("Config", {}).get("Image", "")
             bindings = [
                 (binding.get("HostIp", ""), binding["HostPort"], target)
@@ -94,7 +99,7 @@ def home():
                     projects[key] = entry
     finally:
         client.close()
-    apps = [(key, {**meta, "services": preview(spec), "source": source})
+    apps = [(key, {**meta, "services": preview(spec) if not meta.get("target") else [], "source": source})
             for key, (meta, spec, source) in store_entries().items()]
     with status_db() as conn:
         checks = {r[0]: r[1:] for r in conn.execute("SELECT name,state,detail FROM checks")}
@@ -124,6 +129,9 @@ def store_entries():
             )
     for key, (meta, spec) in portable_sources(fn_sources).items():
         entries.setdefault(key, (meta, spec, "飞牛" if key.startswith("fn-") else "CasaOS"))
+    with status_db() as conn:
+        for key, source, meta, spec in conn.execute("SELECT key,source,meta,spec FROM online_templates"):
+            entries[key] = (json.loads(meta), spec, source)
     return entries
 
 
@@ -132,16 +140,40 @@ def preview(spec):
             for name, service in yaml.safe_load(spec)["services"].items()]
 
 
+@app.post("/store/import")
+def import_online_template():
+    source = request.form.get("source", "")
+    path = request.form.get("path", "")
+    try:
+        meta, service = fetch_template(source, path)
+    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as error:
+        flash(str(error), "error")
+        return redirect("/#store")
+    key = source + "-" + meta["name"].lower().replace("_", "-")
+    with status_db() as conn:
+        conn.execute("INSERT OR REPLACE INTO online_templates VALUES(?,?,?,?)",
+                     (key, "1Panel" if source == "1panel" else "CasaOS 在线",
+                      json.dumps(meta), yaml.safe_dump(service)))
+    flash("模板已同步。可以打开安装弹窗配置部署。", "success")
+    return redirect("/#store")
+
+
 @app.post("/install/<key>")
 def install(key):
     entry = store_entries().get(key)
     if entry is None:
         abort(404)
-    _, spec, _ = entry
+    meta, spec, _ = entry
 
     port = request.form["port"]
     if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
         abort(400)
+    if meta.get("target"):
+        try:
+            spec = configured_spec(meta, yaml.safe_load(spec), request.form, int(port),
+                                   os.getenv("APP_BIND_IP") or "127.0.0.1")
+        except ValueError as error:
+            abort(400, str(error))
     with operations, status_db() as conn:
         project = "center-" + key
         existing = conn.execute("SELECT 1 FROM managed WHERE project=?", (project,)).fetchone()
@@ -171,6 +203,7 @@ def status_db():
     conn = db()
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS managed(project TEXT PRIMARY KEY, port INTEGER, spec TEXT);
+    CREATE TABLE IF NOT EXISTS online_templates(key TEXT PRIMARY KEY, source TEXT, meta TEXT, spec TEXT);
     CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS checks(name TEXT PRIMARY KEY, state TEXT, detail TEXT, successful INTEGER, notified TEXT);
     """)
