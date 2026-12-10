@@ -12,3 +12,5 @@
 
 ## 飞牛来源
 将受信的应用源码放到 fn-sources/<id>/，目录需包含 manifest 和 app/docker/docker-compose.yaml。当前支持可移植、单服务、单端口且无绑定卷的模板，供初次部署验证。原生 FPK、系统脚本和平台专用路径不在这一版的导入范围内。自有模板仍放 catalog/；持久化宿主机挂载需使用绝对路径。内置应用目录含 Whoami、IT Tools 和 Excalidraw。后两者默认绑定宿主机回环地址。在面板容器环境中设置 APP_BIND_IP，可指定它们监听的宿主机内网 IP。
+
+本地 CasaOS 模板可放在 `fn-sources/<id>/docker-compose.yml`，需包含 `x-casaos`。与飞牛模板一样，目前支持单服务、单个 TCP 端口和无挂载卷的可移植模板。安装弹窗预览镜像、端口与数据挂载数量。
