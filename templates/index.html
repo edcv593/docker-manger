@@ -42,10 +42,21 @@ img.icon{object-fit:contain;padding:5px}</style></head><body>
 <button class="primary">配置安装</button></form></article>
 {% endif %}{% endfor %}
 </div><p class="empty" hidden>没有匹配的应用</p></section>
-<section id="workbench" hidden><h1>容器工作台</h1>
+<section id="workbench" hidden><h1>容器工作台</h1>{% for message in get_flashed_messages() %}<p role="status">{{message}}</p>{% endfor %}
 <div class="workbench">
 {% for project, containers in inventory|default({})|dictsort %}
 <article class="card project"><div class="top"><h2>{{project}}</h2><span class="chip">{{containers|length}} 个容器</span></div>
+{% if project in stack_controls|default({}) %}
+{% set settings, services = stack_controls[project] %}
+<form method="post"><div class="actions">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
+<select aria-label="项目更新策略" name="mode">{% for mode,label in [('manual','手动更新'),('auto','自动更新'),('locked','锁定')] %}<option value="{{mode}}" {% if settings[0]==mode %}selected{% endif %}>{{label}}</option>{% endfor %}</select>
+<button formaction="/projects/policy">保存策略</button><button formaction="/projects/check">检查更新</button>
+{% if settings[2] %}<button formaction="/projects/rollback">回滚镜像</button>{% endif %}</div>
+<p class="meta">{{settings[1]}}{% if settings[3] %} · {{settings[3]}}{% endif %}</p>
+<details><summary>更新项目镜像</summary>
+{% for name,service in services.items() %}<label>{{name}} · {{service.image}}<input name="tag_{{name}}" placeholder="留空检查当前标签"></label>{% endfor %}
+<button class="primary" formaction="/projects/upgrade">确认更新</button></details></form>
+{% endif %}
 <div class="table-scroll"><table><thead><tr><th scope="col">容器</th><th scope="col">镜像与更新</th><th scope="col">端口映射</th><th scope="col">操作</th></tr></thead><tbody>
 {% for name,state,image,bindings in containers|sort %}
 <tr><td><strong>{{name}}</strong><div class="meta">{{'运行中' if state=='running' else state}}</div></td>
