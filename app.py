@@ -112,11 +112,21 @@ def home():
                         ORDER BY lower(i.name),i.source
                     """)]
         stack_controls = {}
+        backup_controls = {}
+        backup_settings = {row[0]: row[1:] for row in conn.execute(
+            "SELECT project,db_container,db_name,auto,state FROM backup_settings")}
+        backup_history = {}
+        for project,key,created,kind in conn.execute(
+            "SELECT project,key,created,kind FROM backups ORDER BY created DESC"):
+            records = backup_history.setdefault(project, [])
+            if len(records) < 12:
+                records.append((key, time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(created)), kind))
         settings = {row[0]: row[1:] for row in conn.execute(
             "SELECT project,mode,state,rollback_spec IS NOT NULL,notification FROM stack_updates")}
         for project, spec in conn.execute("SELECT project,spec FROM managed"):
             projects.setdefault(project.removeprefix("center-"), "")
             services = yaml.safe_load(spec)["services"]
+            backup_controls[project] = (backup_settings.get(project, ("", "", False, "")), backup_history.get(project, []))
             if len(services) > 1:
                 stack_controls[project] = (settings.get(project, ("manual", "未检查", False, "")), services)
     official = {source + "-" + name.lower().replace("_", "-"): meta for source,name,_,meta in listings}
@@ -129,7 +139,7 @@ def home():
                         {category for _,name,_,meta in listings
                          for category in (meta.get("categories") or ["未分类"])})
 
-    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
+    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
 
 
 @app.post("/links")
@@ -241,6 +251,7 @@ from urllib.request import Request, urlopen
 from sources import portable_sources
 from updates import check, cli
 from project_updates import image_spec, pin_snapshot, service_containers
+from project_backups import apply_snapshot, backup_targets, quiesce, validated_snapshot, verify_database, write_snapshot
 
 operations = threading.Lock()
 worker_started = False
@@ -254,6 +265,8 @@ def status_db():
     CREATE TABLE IF NOT EXISTS store_index(source TEXT, name TEXT, paths TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS store_metadata(source TEXT, name TEXT, meta TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS online_templates(key TEXT PRIMARY KEY, source TEXT, meta TEXT, spec TEXT);
+    CREATE TABLE IF NOT EXISTS backup_settings(project TEXT PRIMARY KEY, db_container TEXT, db_name TEXT, auto INTEGER, state TEXT);
+    CREATE TABLE IF NOT EXISTS backups(project TEXT, key TEXT, created INTEGER, kind TEXT, PRIMARY KEY(project,key));
     CREATE TABLE IF NOT EXISTS stack_updates(project TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual', state TEXT NOT NULL DEFAULT '未检查', rollback_spec TEXT, rollback_source TEXT, notified TEXT, notification TEXT);
     CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS checks(name TEXT PRIMARY KEY, state TEXT, detail TEXT, successful INTEGER, notified TEXT);
@@ -311,6 +324,7 @@ def inspect_one(conn, container, action):
         successful = int(time.time())
         if state == "有更新" and managed and (action == "upgrade" or action == "scheduled" and mode == "auto"):
             state = "更新失败"
+            backup_before_update(conn, managed, None)
             deploy(*managed, pull=True)
             state = "更新完成"
         event = state + digest
@@ -348,6 +362,126 @@ def update_action(action):
     finally:
         client.close()
     return redirect("/")
+
+
+def backup_configuration(conn, project):
+    return conn.execute(
+        "SELECT db_container,db_name,auto FROM backup_settings WHERE project=?", (project,)
+    ).fetchone() or ("", "", False)
+
+
+def backup_root(project):
+    import re
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+        raise ValueError("项目名称无效")
+    root = data / "backups" / project
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.chmod(0o700)
+    return root
+
+
+def record_snapshot(conn, engine, project, root, mounts, db_container, database, kind):
+    key = write_snapshot(engine, root, mounts, db_container, database)
+    conn.execute("INSERT INTO backups VALUES(?,?,?,?)", (project, key, int(time.time()), kind))
+    conn.commit()
+    return key
+
+
+def make_backup(conn, engine, managed, kind):
+    project, _, spec = managed
+    db_name, database, _ = backup_configuration(conn, project)
+    containers, db_container, mounts = backup_targets(engine, project, spec, db_name, database)
+    root = backup_root(project)
+    try:
+        with quiesce(containers, db_container):
+            key = record_snapshot(conn, engine, project, root, mounts, db_container, database, kind)
+    except Exception:
+        set_backup_state(conn, project, "备份失败")
+        raise
+    set_backup_state(conn, project, "备份完成")
+    return key
+
+
+def set_backup_state(conn, project, state):
+    conn.execute("""INSERT INTO backup_settings VALUES(?,?,?,0,?)
+                    ON CONFLICT(project) DO UPDATE SET state=excluded.state""", (project, "", "", state))
+    conn.commit()
+
+
+def backup_before_update(conn, managed, engine):
+    if not backup_configuration(conn, managed[0])[2]:
+        return
+    if engine:
+        make_backup(conn, engine, managed, "更新前")
+        return
+    client = docker.from_env()
+    try:
+        make_backup(conn, client, managed, "更新前")
+    finally:
+        client.close()
+
+
+def restore_backup(conn, engine, managed, key):
+    project, _, spec = managed
+    db_name, database, _ = backup_configuration(conn, project)
+    containers, db_container, mounts = backup_targets(engine, project, spec, db_name, database)
+    root = backup_root(project)
+    selected = validated_snapshot(root, key, mounts, db_container, database)
+    state = "恢复完成"
+    with quiesce(containers, db_container):
+        safety_key = record_snapshot(conn, engine, project, root, mounts, db_container, database, "恢复前")
+        safety = validated_snapshot(root, safety_key, mounts, db_container, database)
+        try:
+            apply_snapshot(engine, *selected, db_container)
+        except Exception:
+            state = "恢复失败，已还原恢复前数据"
+            try:
+                apply_snapshot(engine, *safety, db_container)
+            except Exception:
+                state = "恢复失败，需使用恢复前备份"
+    set_backup_state(conn, project, state)
+    return state
+
+
+@app.post("/backups/<action>")
+def project_backup_action(action):
+    if action not in {"policy", "create", "restore"}:
+        abort(404)
+    if action == "restore" and request.form.get("confirm") != "yes":
+        abort(400, "请确认使用快照覆盖项目数据")
+    project = request.form["project"]
+    with operations, status_db() as conn:
+        managed = conn.execute("SELECT project,port,spec FROM managed WHERE project=?", (project,)).fetchone()
+        if not managed:
+            abort(404)
+        engine = docker.from_env()
+        try:
+            if action == "policy":
+                database = request.form.get("db_name", "").strip()
+                container = request.form.get("db_container", "").strip()
+                auto = request.form.get("auto") == "yes"
+                if database or container:
+                    verify_database(database)
+                    container = engine.containers.get(container).name
+                conn.execute("""INSERT INTO backup_settings VALUES(?,?,?,?,?)
+                             ON CONFLICT(project) DO UPDATE SET db_container=excluded.db_container,
+                             db_name=excluded.db_name,auto=excluded.auto""",
+                             (project, container, database, auto, ""))
+                message = "备份设置已保存"
+            elif action == "create":
+                make_backup(conn, engine, managed, "手动")
+                message = "备份完成"
+            else:
+                message = restore_backup(conn, engine, managed, request.form.get("snapshot", ""))
+        except ValueError as error:
+            message = str(error)
+        except Exception:
+            message = "备份或恢复操作失败"
+            set_backup_state(conn, project, message)
+        finally:
+            engine.close()
+    flash(message)
+    return redirect("/#workbench")
 
 
 def stack_notice(conn, project, message, event):
@@ -406,6 +540,14 @@ def stack_action(conn, engine, project, action, fields=None):
                     if event != notified and mode != "locked":
                         stack_notice(conn, project, "检测到项目更新", event)
                     return "检测到项目更新"
+        if action != "rollback":
+            try:
+                backup_before_update(conn, managed=(project, port, source), engine=engine)
+            except Exception:
+                message = "更新前备份失败，更新已取消"
+                conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (message, project))
+                stack_notice(conn, project, message, message)
+                return message
         current = pin_snapshot(source, containers)
     except Exception:
         if action != "rollback":
