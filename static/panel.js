@@ -84,6 +84,7 @@ function render() {
     const search = byId("search").value.trim().toLocaleLowerCase();
     const category = byId("category").value;
     if (view === "store") {
+      byId("store-category-title").textContent = category || "全部应用";
       for (const tab of section.querySelectorAll("[data-category-choice]")) {
         tab.setAttribute("aria-pressed", String(tab.dataset.categoryChoice === category));
       }
@@ -108,6 +109,7 @@ function render() {
       navigation.querySelector('[data-page="1"]').disabled = storePage >= count;
     } else {
       matches.forEach(card => { card.hidden = false; });
+      if (view === "workbench") byId("workbench-count").textContent = matches.length + " 个项目";
     }
     section.querySelector(".empty").hidden = matches.length > 0;
   }
@@ -183,11 +185,17 @@ async function submit(event) {
     const incoming = new DOMParser().parseFromString(await response.text(), "text/html");
     const shell = incoming.querySelector(".shell");
     if (!shell) throw new Error("Unexpected response");
-    const keepDialog = dialog && !path.startsWith("/install/");
-    const dialogId = keepDialog ? dialog.id : null;
     const responseURL = new URL(response.url);
-    const targetView = responseURL.searchParams.has("configure") ? "store" : resultingView(path,current);
+    const configuring = responseURL.searchParams.has("configure");
+    const dialogId = dialog && !configuring && !path.startsWith("/install/") ? dialog.id : null;
+    const targetView = configuring ? "store" : resultingView(path, current);
+    const expandedProjects = new Set(
+      [...document.querySelectorAll(".workbench-services[open]")].map(details => details.dataset.project)
+    );
     document.querySelector(".shell").replaceWith(shell);
+    for (const details of document.querySelectorAll(".workbench-services")) {
+      details.open = expandedProjects.has(details.dataset.project);
+    }
     history.replaceState(null, "", location.pathname + "#" + targetView);
     for (const [id,value] of Object.entries(filters)) byId(id).value = value;
     render();
