@@ -206,9 +206,10 @@ def normalize_stack(source, name, spec):
         result["services"][key] = normalized
         for raw_port in ports:
             port_meta, _ = normalize(source, key, {"services": {key: {"image": normalized["image"], "ports": [raw_port]}}})
-            endpoints.append({"service": key, "target": port_meta["target"], "port": port_meta["port"]})
+            endpoints.append({"service": key, "target": port_meta["target"], "port": port_meta["port"], "web": "PORT_HTTP" in str(raw_port) or port_meta["target"] in (80, 443, 8080, 8443)})
     if not endpoints:
         raise ValueError("模板需要至少声明一个发布端口")
+    endpoints.sort(key=lambda endpoint: not endpoint["web"])
     return {"name": name, "category": catalog_category(name), "description": " · ".join(services),
             "port": endpoints[0]["port"], "stack": fields, "endpoints": endpoints}, result
 
@@ -235,3 +236,53 @@ def configured_stack(meta, spec, form, first_port, bind_ip):
         used.add(int(raw))
         spec["services"][endpoint["service"]].setdefault("ports", []).append(f"{address}:{int(raw)}:{endpoint['target']}")
     return yaml.safe_dump(spec, sort_keys=False)
+
+
+def official_metadata(source, name, path):
+    from urllib.parse import urlsplit
+
+    repo, _ = REPOSITORIES[source]
+    base = f"https://raw.githubusercontent.com/{repo}/main/"
+    meta_path = f"apps/{name}/data.yml" if source == "1panel" else path
+    with urlopen(base + meta_path, timeout=7) as response:
+        raw = response.read(524289)
+    if len(raw) > 524288:
+        raise ValueError("应用元数据过大")
+    document = yaml.safe_load(raw) or {}
+    if source == "1panel":
+        fields = document.get("additionalProperties") or {}
+        tags = document.get("tags") or fields.get("tags") or []
+        return {"title": str(fields.get("name") or document.get("name") or name),
+                "categories": [str(tag) for tag in tags],
+                "description": str(fields.get("shortDescZh") or document.get("description") or fields.get("shortDescEn") or ""),
+                "icon": f"{base}apps/{name}/logo.png"}
+    fields = document.get("x-casaos") or {}
+    icon = str(fields.get("icon") or "")
+    parsed = urlsplit(icon)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username:
+        icon = ""
+    return {"title": localized_metadata(fields.get("title")) or name,
+            "categories": [str(fields["category"])] if fields.get("category") else [],
+            "description": localized_metadata(fields.get("tagline") or fields.get("description"))[:700],
+            "icon": icon}
+
+
+def localized_metadata(value):
+    if isinstance(value, dict):
+        values = {str(key).lower().replace("-", "_"): text for key, text in value.items()}
+        value = values.get("zh_cn") or values.get("zh") or values.get("en_us") or values.get("en") or ""
+    return str(value or "")
+
+
+def catalog_metadata(source, listings):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def read(item):
+        name, paths = item
+        try:
+            return name, official_metadata(source, name, paths[0])
+        except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
+            return name, None
+
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        return {name: info for name, info in executor.map(read, listings.items()) if info is not None}
