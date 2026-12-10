@@ -86,3 +86,43 @@ services:
         self.assertEqual(result["volumes"][0]["source"], "/srv/demo")
         with self.assertRaises(ValueError):
             configured_spec(meta,service,{"mount_0":"../data"},19000,"127.0.0.1")
+
+    def test_multiservice_store(self):
+        from online_store import normalize_stack, configured_stack
+        import yaml
+        meta, template = normalize_stack("casaos", "demo", yaml.safe_load("""
+services:
+  web:
+    image: nginx:alpine
+    depends_on: [backend]
+    ports: ["8080:80"]
+    environment: {DEMO: fallback}
+  backend:
+    image: nginx:alpine
+    volumes: ["state:/data"]
+volumes:
+  state: {}
+"""))
+        stack = yaml.safe_load(configured_stack(meta, template, {"web_env_DEMO":"hello"},19100,"127.0.0.1"))
+        self.assertEqual(stack["services"]["web"]["depends_on"], ["backend"])
+        self.assertEqual(stack["services"]["web"]["ports"], ["127.0.0.1:19100:80"])
+        self.assertEqual(stack["services"]["web"]["environment"], {"DEMO":"hello"})
+        self.assertNotIn("ports",stack["services"]["backend"])
+        self.assertEqual(stack["services"]["backend"]["volumes"], ["state:/data"])
+
+    def test_synced_catalog_is_browsable(self):
+        center.worker_started = True
+        client = center.app.test_client()
+        auth = {"Authorization":"Basic YWRtaW46dGVzdC1vbmx5"}
+        with patch("app.docker.from_env") as engine, patch("app.catalog_index", side_effect=[
+            {"uptime-kuma":["apps/uptime-kuma/1.23.17/docker-compose.yml"]},
+            {"Hugo":["Apps/Hugo/docker-compose.yml"]},
+        ]):
+            engine.return_value.containers.list.return_value = []
+            self.assertEqual(client.get("/",headers=auth).status_code,200)
+            with client.session_transaction() as session:
+                token = session["csrf"]
+            self.assertEqual(client.post("/store/sync",headers=auth,data={"csrf":token}).status_code,302)
+            page = client.get("/",headers=auth).get_data(as_text=True)
+            self.assertIn("apps/uptime-kuma/1.23.17/docker-compose.yml",page)
+            self.assertIn("Apps/Hugo/docker-compose.yml",page)
