@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import docker
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
-from online_store import catalog_category, catalog_index, configured_spec, configured_stack, fetch_template
+from online_store import catalog_category, catalog_index, catalog_metadata, configured_spec, configured_stack, fetch_template
 
 app = Flask(__name__)
 app.add_template_filter(catalog_category, "catalog_type")
@@ -105,11 +105,25 @@ def home():
     with status_db() as conn:
         checks = {r[0]: r[1:] for r in conn.execute("SELECT name,state,detail FROM checks")}
         policies = dict(conn.execute("SELECT name,mode FROM policies"))
-        listings = [(source, name, json.loads(paths)) for source,name,paths in
-                    conn.execute("SELECT source,name,paths FROM store_index ORDER BY lower(name),source")]
+        listings = [(source, name, json.loads(paths), json.loads(meta or "{}"))
+                    for source,name,paths,meta in conn.execute("""
+                        SELECT i.source,i.name,i.paths,m.meta FROM store_index i
+                        LEFT JOIN store_metadata m ON i.source=m.source AND i.name=m.name
+                        ORDER BY lower(i.name),i.source
+                    """)]
         for (project,) in conn.execute("SELECT project FROM managed"):
             projects.setdefault(project.removeprefix("center-"), "")
-    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, rows=sorted(rows), apps=apps, listings=listings, catalog_category=catalog_category, checks=checks, policies=policies)
+    official = {source + "-" + name.lower().replace("_", "-"): meta for source,name,_,meta in listings}
+    for key, app_info in apps:
+        meta = official.get(key, {})
+        categories = meta.get("categories") or [app_info["category"]]
+        app_info.update(title=meta.get("title") or app_info["name"], categories=categories,
+                        icon=meta.get("icon"), description=meta.get("description") or app_info["description"])
+    categories = sorted({category for _,info in apps for category in info["categories"]} |
+                        {category for _,name,_,meta in listings
+                         for category in (meta.get("categories") or ["未分类"])})
+
+    return render_template("index.html", bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
 
 
 @app.post("/links")
@@ -151,11 +165,14 @@ def sync_online_catalogs():
         except (OSError, ValueError) as error:
             flash(f"{source} 同步失败：{error}", "error")
             continue
+        metadata = catalog_metadata(source, listings)
         with status_db() as conn:
             conn.execute("DELETE FROM store_index WHERE source=?", (source,))
             conn.executemany("INSERT INTO store_index VALUES(?,?,?)",
                              ((source, name, json.dumps(sorted(paths))) for name, paths in listings.items()))
-        flash(f"{source} 已同步 {len(listings)} 个应用", "success")
+            conn.executemany("INSERT OR REPLACE INTO store_metadata VALUES(?,?,?)",
+                             ((source, name, json.dumps(info)) for name,info in metadata.items()))
+        flash(f"{source} 已同步 {len(listings)} 个应用，本次读取 {len(metadata)} 份官方资料", "success")
     return redirect("/#store")
 
 
@@ -228,6 +245,7 @@ def status_db():
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS managed(project TEXT PRIMARY KEY, port INTEGER, spec TEXT);
     CREATE TABLE IF NOT EXISTS store_index(source TEXT, name TEXT, paths TEXT, PRIMARY KEY(source,name));
+    CREATE TABLE IF NOT EXISTS store_metadata(source TEXT, name TEXT, meta TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS online_templates(key TEXT PRIMARY KEY, source TEXT, meta TEXT, spec TEXT);
     CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS checks(name TEXT PRIMARY KEY, state TEXT, detail TEXT, successful INTEGER, notified TEXT);
