@@ -25,19 +25,21 @@
   </nav>
   {% for tone,message in get_flashed_messages(with_categories=true) %}<p class="notice" data-tone="{{tone}}" role="status">{{message}}</p>{% endfor %}
   <section class="detail-panel project-tab-panel" id="panel-containers" role="tabpanel" aria-labelledby="tab-containers" {% if tab != 'containers' %}hidden{% endif %}>
-      <h2>容器</h2>
+      <div class="project-panel-heading"><h2>容器概览</h2><span class="meta">每 4 秒采样 · 最近 4 分钟</span></div>
       {% for item in containers %}
       <article class="detail-container container-control-card">
         <div class="container-control-head">
           <div><strong>{{item.service}}</strong><div class="meta">{{item.name}}</div></div>
           <span class="chip {{'on' if item.status == 'running'}}">{{ {'running':'运行中','created':'已创建','exited':'已停止','restarting':'重启中','paused':'已暂停'}.get(item.status,item.status) }}</span>
         </div>
-        <div><code>{{item.image}}</code></div>
+        <div class="container-image"><code>{{item.image}}</code></div>
         {% for port in item.ports %}<div class="meta">{{port}}</div>{% endfor %}
         {% if item.status == 'running' %}
         <dl class="container-usage" data-stats-url="{{url_for('project_container_stats',project=project,name=item.name)}}">
           <div><dt>CPU</dt><dd data-cpu>读取中</dd><dd class="usage-chart"><canvas data-series="cpu" role="img" aria-label="最近四分钟 CPU 占用趋势"></canvas><small data-cpu-scale></small></dd></div>
           <div><dt>内存</dt><dd data-memory>读取中</dd><dd class="usage-chart"><canvas data-series="memory" role="img" aria-label="最近四分钟内存占用趋势"></canvas><small data-memory-scale></small></dd></div>
+          <div><dt>网络</dt><dd class="metric-pair"><span><i></i>接收 <b data-rate="rx">—</b></span><span><i></i>发送 <b data-rate="tx">—</b></span></dd><dd class="usage-chart"><canvas data-series="network" role="img" aria-label="最近四分钟网络接收和发送速率"></canvas><small data-network-scale></small></dd></div>
+          <div><dt>磁盘 I/O</dt><dd class="metric-pair"><span><i></i>读取 <b data-rate="read">—</b></span><span><i></i>写入 <b data-rate="write">—</b></span></dd><dd class="usage-chart"><canvas data-series="disk" role="img" aria-label="最近四分钟磁盘读写速率"></canvas><small data-disk-scale></small></dd></div>
         </dl>
         {% endif %}
         <div class="container-control-actions">
@@ -61,12 +63,20 @@
     <section class="detail-panel project-tab-panel" id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" {% if tab != 'logs' %}hidden{% endif %}>
       <h2>实时日志</h2>
       {% if containers %}
-      <div class="log-toolbar">
-        <label>容器 <select id="log-container">{% for item in containers %}<option value="{{url_for('container_logs',name=item.name)}}">{{item.service}}</option>{% endfor %}</select></label>
-        <button type="button" id="log-toggle" aria-pressed="false">开始刷新</button>
-        <span id="log-state" class="meta" role="status"></span>
+      <div class="log-filters">
+        <label>容器 <select id="log-container">{% for item in containers %}<option value="{{url_for('container_logs',name=item.name)}}" data-name="{{item.name}}">{{item.service}}</option>{% endfor %}</select></label>
+        <label>搜索日志 <input type="search" id="log-search" placeholder="输入关键词" autocomplete="off"></label>
+        <label>日志级别 <select id="log-level"><option value="">全部</option><option value="error">错误</option><option value="warn">警告</option><option value="info">信息</option><option value="debug">调试</option><option value="unknown">未标记</option></select></label>
       </div>
-      <pre id="live-log" tabindex="0">点击「开始刷新」查看最近日志。</pre>
+      <div class="log-frame">
+        <div class="log-toolbar">
+          <span id="log-count" class="meta" aria-live="polite">最近 150 行</span>
+          <span id="log-state" class="meta" role="status"></span>
+          <button type="button" id="log-toggle" aria-pressed="false">开始刷新</button>
+          <button type="button" id="log-download" disabled>下载显示结果</button>
+        </div>
+        <pre id="live-log" tabindex="0">点击「开始刷新」查看最近日志。</pre>
+      </div>
       {% else %}<p class="meta">当前没有可读取的容器日志。</p>{% endif %}
     </section>
   <section class="detail-panel project-tab-panel" id="panel-compose" role="tabpanel" aria-labelledby="tab-compose" {% if tab != 'compose' %}hidden{% endif %}>
