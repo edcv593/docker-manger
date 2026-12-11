@@ -216,6 +216,22 @@ def project_detail(project):
         managed = conn.execute("SELECT port,spec FROM managed WHERE project=?", (project,)).fetchone()
         draft = conn.execute("SELECT spec,revision FROM compose_drafts WHERE project=?", (project,)).fetchone()
         checkpoint = conn.execute("SELECT phase,backup_key FROM compose_releases WHERE project=?", (project,)).fetchone()
+        backup = conn.execute("SELECT db_container,db_name,auto,state FROM backup_settings WHERE project=?",
+                              (project,)).fetchone() or ("", "", False, "")
+        plan = conn.execute("SELECT hours,keep_count,alert,next_run FROM backup_plans WHERE project=?",
+                            (project,)).fetchone() or (0, 7, True, 0)
+        snapshots = [
+            (key, time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(created)), kind)
+            for key, created, kind in conn.execute(
+                "SELECT key,created,kind FROM backups WHERE project=? ORDER BY created DESC,rowid DESC", (project,))
+        ]
+        image_rollback = conn.execute(
+            "SELECT 1 FROM stack_updates WHERE project=? AND rollback_spec IS NOT NULL", (project,)
+        ).fetchone() is not None
+    tab = "compose" if request.method == "POST" else request.args.get("tab", "containers")
+    if tab not in {"containers", "logs", "compose", "backups", "rollback"}:
+        tab = "containers"
+    plan = (*plan[:3], time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(plan[3])) if plan[3] else "")
     spec, revision = draft or (managed[1] if managed else "", 0)
     error, status = "", 200
 
@@ -260,7 +276,7 @@ def project_detail(project):
                     saved = result.rowcount == 1
                 if saved:
                     flash("Compose 草稿已保存。", "success")
-                    return redirect(url_for("project_detail", project=project))
+                    return redirect(url_for("project_detail", project=project, tab="compose"))
                 error, status = "这份草稿已有较新的保存。请复制当前编辑内容，再重新打开项目。", 409
 
     client = docker.from_env()
@@ -297,7 +313,8 @@ def project_detail(project):
     return render_template("project.html", project=project, containers=details, managed=managed,
                            changes=changes, checkpoint=checkpoint, base_hash=sha256(managed[1].encode()).hexdigest() if managed else "",
                            spec=spec, revision=request.form.get("revision", revision) if status == 409 else revision,
-                           error=error, locked=status == 409, panel_revision=panel_revision), status, {"Cache-Control": "no-store"}
+                           error=error, locked=status == 409, panel_revision=panel_revision,
+                           tab=tab, backup=backup, plan=plan, snapshots=snapshots, image_rollback=image_rollback), status, {"Cache-Control": "no-store"}
 
 
 @app.post("/workbench/project/<project>/compose/<action>")
@@ -327,7 +344,7 @@ def compose_release(project, action):
             except Exception:
                 app.logger.exception("无法创建 Compose 回滚点或备份：%s", project)
                 flash("回滚点或数据备份创建失败，应用已取消。", "error")
-                return redirect(url_for("project_detail", project=project))
+                return redirect(url_for("project_detail", project=project, tab="compose"))
             finally:
                 client.close()
             conn.execute("INSERT OR REPLACE INTO compose_releases VALUES(?,?,?,?,?)",
@@ -339,9 +356,11 @@ def compose_release(project, action):
             conn.execute("UPDATE compose_releases SET phase='rolling_back' WHERE project=?", (project,))
             target, rolled_back = previous[1], True
         conn.commit()
+        failed = False
         try:
             deploy(project, port, target, pull=False, offline=rolled_back, remove_orphans=True)
         except Exception:
+            failed = True
             app.logger.exception("Compose 部署失败：%s", project)
             conn.execute("UPDATE compose_releases SET phase='failed' WHERE project=?", (project,))
             flash("操作失败，已保留回滚点。请在项目详情页点击「回滚 Compose」。", "error")
@@ -354,7 +373,7 @@ def compose_release(project, action):
                 conn.execute("UPDATE managed SET spec=? WHERE project=?", (target, project))
                 conn.execute("UPDATE compose_releases SET phase='applied' WHERE project=?", (project,))
                 flash("Compose 已应用，更新前备份和回滚点已保存。", "success")
-        return redirect(url_for("project_detail", project=project))
+        return redirect(url_for("project_detail", project=project, tab="rollback" if rolled_back or failed else "compose"))
 
 
 @app.post("/containers/<action>")
@@ -1003,6 +1022,8 @@ def project_backup_action(action):
         finally:
             engine.close()
     flash(message, feedback_tone(message))
+    if request.form.get("return_to") == "project":
+        return redirect(url_for("project_detail", project=request.form["project"], tab="backups"))
     return redirect("/#workbench")
 
 
@@ -1126,6 +1147,8 @@ def project_action(action):
         flash(message, feedback_tone(message))
     finally:
         engine.close()
+    if request.form.get("return_to") == "project":
+        return redirect(url_for("project_detail", project=request.form["project"], tab="rollback"))
     return redirect("/#workbench")
 
 
