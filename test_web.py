@@ -39,6 +39,29 @@ class WebFlow(unittest.TestCase):
                 self.assertEqual(deploy.call_count,2)
                 self.assertEqual(conn.execute("select state from checks").fetchone()[0],"更新完成")
 
+    def test_application_entry_selects_network(self):
+        center.worker_started = True
+        client = center.app.test_client()
+        auth = {"Authorization": "Basic YWRtaW46dGVzdC1vbmx5"}
+        container = MagicMock()
+        container.name = "routing-web"
+        container.status = "running"
+        container.labels = {"com.docker.compose.project": "routing-example"}
+        container.attrs = {"NetworkSettings": {"Ports": {"5006/tcp": [{"HostPort": "18088"}]}}}
+        with center.status_db() as conn:
+            conn.execute("INSERT INTO managed VALUES(?,?,?)",
+                         ("routing-example", 18088, "services: {web: {image: demo}}"))
+            conn.execute("INSERT INTO links VALUES(?,?,?)",
+                         (container.name, "", "https://routing.example.test"))
+        with patch("app.docker.from_env") as engine:
+            engine.return_value.containers.list.return_value = [container]
+            for host in ("localhost", "127.0.0.1", "[::1]"):
+                page = client.get("/", headers=auth, base_url=f"http://{host}:18090").text
+                self.assertIn('href="http://localhost:18088"', page)
+            page = client.get("/", headers=auth, base_url="https://panel.example.test").text
+            self.assertIn('href="https://routing.example.test"', page)
+            self.assertNotIn('href="http://localhost:18088"', page)
+
     def test_fn_import(self):
         path = center.fn_sources / "demo"
         (path / "app/docker").mkdir(parents=True,exist_ok=True)
