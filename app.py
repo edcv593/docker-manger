@@ -207,7 +207,7 @@ def home():
             "updates": sum(checks.get(item["name"], ("",))[0] == "有更新" for item in services),
             "url": next((item["url"] for item in services if item["state"] == "running" and item["url"]), ""),
         })
-    return render_template("index.html", installed=installed, container_ids=container_ids, panel_revision=panel_revision, bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
+    return render_template("index.html", installed=installed, app_by_project={item["key"]: item for item in installed}, container_ids=container_ids, panel_revision=panel_revision, bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
 
 
 @app.route("/workbench/project/<project>", methods=["GET", "POST"])
