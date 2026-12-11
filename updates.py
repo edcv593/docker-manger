@@ -41,7 +41,7 @@ def check(container, reference=None):
     if ref.startswith("sha256:") or "@" in ref:
         return "固定摘要", ""
     image = container.image
-    remote = config_digest(json.loads(cli(["manifest", "inspect", "--verbose", ref])), image.attrs)
+    remote = config_digest(json.loads(cli(["manifest", "inspect", "--verbose", ref], timeout=20)), image.attrs)
     local = image.id
     descriptor = image.attrs.get("Descriptor") or {}
     if descriptor.get("digest") == local and descriptor.get("mediaType") in {
@@ -51,6 +51,21 @@ def check(container, reference=None):
         "application/vnd.docker.distribution.manifest.v2+json",
     }:
         repository = ref.rsplit(":", 1)[0] if ":" in ref.rsplit("/", 1)[-1] else ref
-        installed = json.loads(cli(["manifest", "inspect", "--verbose", repository + "@" + local]))
+        installed = json.loads(cli(["manifest", "inspect", "--verbose", repository + "@" + local], timeout=20))
         local = config_digest(installed, image.attrs)
     return ("已是当前版本" if local == remote else "有更新"), remote
+
+def check_error(error):
+    """Summarize registry errors without exposing credential or proxy details."""
+    message = str(error).lower()
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)) or "timeout" in message or "timed out" in message:
+        return "查询镜像仓库超时"
+    if any(word in message for word in ("429", "toomanyrequests", "rate limit")):
+        return "镜像仓库限制请求频率"
+    if any(word in message for word in ("unauthorized", "denied", "forbidden", "authentication")):
+        return "镜像仓库拒绝访问，请检查仓库认证"
+    if any(word in message for word in ("manifest unknown", "not found", "no such manifest")):
+        return "镜像或标签不存在"
+    if isinstance(error, ValueError) and "匹配平台" in str(error):
+        return str(error)
+    return "无法查询镜像仓库"
