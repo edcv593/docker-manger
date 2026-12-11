@@ -35,3 +35,26 @@ class TestUpdates(unittest.TestCase):
         with patch("updates.urlopen",return_value=BytesIO(json.dumps(data).encode())):
             tags, _ = version_tags("zabbix/zabbix-java-gateway:ubuntu-7.4.5", self.image)
         self.assertEqual(tags, ["ubuntu-7.4.12", "ubuntu-7.4.9"])
+    def test_private_registry_uses_https_auth_and_blocks_cross_host_paging(self):
+        from urllib.error import HTTPError
+        from registries import registry_tags
+        challenge = HTTPError("https://registry.example/v2/tools/demo/tags/list", 401, "Unauthorized",
+                              {"WWW-Authenticate": 'Bearer realm="https://auth.example/token",service="registry"'}, None)
+        calls = []
+        def read(url, auth):
+            calls.append((url, auth))
+            if len(calls) == 1:
+                raise challenge
+            if "auth.example" in url:
+                return {"token":"opaque"}, {}
+            return {"tags":["1.2.3"]}, {"Link":'<https://wrong.example/v2/tools/demo/tags/list>; rel="next"'}
+        with patch("registries.docker.auth.load_config") as credentials, patch("registries.read_json", side_effect=read):
+            credentials.return_value.resolve_authconfig.return_value = {"username":"robot","password":"secret"}
+            with self.assertRaisesRegex(ValueError, "令牌服务未获授权"):
+                registry_tags("registry.example", "tools/demo")
+            self.assertEqual(len(calls), 1)
+            calls.clear()
+            with self.assertRaisesRegex(ValueError, "分页地址"):
+                registry_tags("registry.example", "tools/demo", "auth.example")
+            self.assertTrue(calls[1][1].startswith("Basic "))
+            self.assertEqual(calls[2][1], "Bearer opaque")

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>镜像仓库 · Docker Manger</title>
+  <link rel="stylesheet" href="{{url_for('static',filename='panel.css',v=panel_revision)}}">
+  <script defer src="{{url_for('static',filename='project.js',v=panel_revision)}}"></script>
+</head>
+<body>
+<main class="project-detail">
+  <div class="project-heading">
+    <a class="project-back" href="{{url_for('home',_anchor='workbench')}}">← 工作台</a>
+    <h1>镜像仓库</h1>
+    <p class="meta">Docker Hub 和公开 GHCR 可直接查询。私有仓库可在这里添加认证。</p>
+  </div>
+  {% for tone,message in get_flashed_messages(with_categories=true) %}<p class="notice" data-tone="{{tone}}" role="status">{{message}}</p>{% endfor %}
+  <div class="project-detail-grid">
+    <section class="detail-panel">
+      <h2>添加或更新仓库</h2>
+      <form method="post" data-compose-confirm="">
+        <input type="hidden" name="csrf" value="{{session.csrf}}">
+        <label>仓库主机<input name="host" placeholder="registry.example.com:5000" required></label>
+        <label>认证服务主机（可选）<input name="token_host" placeholder="令牌服务和仓库使用不同主机时填写"></label>
+        <label>用户名<input name="username" autocomplete="username"></label>
+        <label>密码或访问令牌<input type="password" name="secret" autocomplete="new-password"></label>
+        <p class="meta">登录凭据保存在 Docker 凭据配置中，供检查与拉取镜像使用。</p>
+        <button class="primary">保存仓库</button>
+      </form>
+    </section>
+    <section class="detail-panel">
+      <h2>已配置的仓库</h2>
+      {% for host,token_host,has_login in registries %}
+      <div class="image-update-service" style="margin-bottom:8px">
+        <div><strong>{{host}}</strong><div class="meta">{{'已配置登录' if has_login else '使用现有凭据或匿名访问'}}{% if token_host %} · {{token_host}}{% endif %}</div></div>
+        <form method="post" data-compose-confirm="确认移除此仓库设置及通过面板保存的登录凭据？">
+          <input type="hidden" name="csrf" value="{{session.csrf}}">
+          <input type="hidden" name="host" value="{{host}}">
+          <input type="hidden" name="action" value="remove">
+          <button class="danger">移除</button>
+        </form>
+      </div>
+      {% else %}<p class="meta">暂无私有仓库设置。</p>{% endfor %}
+    </section>
+  </div>
+</main>
+</body>
+</html>

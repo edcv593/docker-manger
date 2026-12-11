@@ -122,7 +122,7 @@
 <section id="workbench" hidden>
   <div class="bench-header">
     <div><h1>容器工作台</h1><p>查看项目运行状态、镜像更新和数据备份。</p></div>
-    <a class="btn bench-store" href="#store">应用商店 <span aria-hidden="true">↗</span></a>
+    <div class="actions"><a class="btn bench-store" href="{{url_for('registry_settings')}}">镜像仓库</a><a class="btn bench-store" href="#store">应用商店 <span aria-hidden="true">↗</span></a></div>
   </div>
   <div class="bench-overview" aria-label="容器概况">
     <div class="bench-metric"><span>项目</span><strong>{{inventory|length}}</strong></div>

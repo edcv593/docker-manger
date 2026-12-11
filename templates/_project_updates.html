@@ -31,7 +31,7 @@
 <section class="image-upgrade-plan" data-tag-url="{{url_for('project_image_tags',project=project)}}">
   <div class="project-panel-heading">
     <h3>选择新版本</h3>
-    <button type="button" data-fetch-tags>查找新标签</button>
+    <div class="actions"><a class="btn" href="{{url_for('registry_settings')}}">仓库设置 ↗</a><button type="button" data-fetch-tags>查找新标签</button></div>
   </div>
   <p class="meta">按服务选择同类型的较新标签，也可以手动输入。留空表示保持当前镜像。</p>
   <form method="post" action="{{url_for('project_image_preview',project=project)}}" data-image-preview>
