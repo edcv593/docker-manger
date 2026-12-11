@@ -1,4 +1,5 @@
 from hashlib import sha256
+from difflib import unified_diff
 from ipaddress import ip_address
 import hmac
 import json
@@ -214,6 +215,7 @@ def project_detail(project):
     with status_db() as conn:
         managed = conn.execute("SELECT port,spec FROM managed WHERE project=?", (project,)).fetchone()
         draft = conn.execute("SELECT spec,revision FROM compose_drafts WHERE project=?", (project,)).fetchone()
+        checkpoint = conn.execute("SELECT phase,backup_key FROM compose_releases WHERE project=?", (project,)).fetchone()
     spec, revision = draft or (managed[1] if managed else "", 0)
     error, status = "", 200
 
@@ -288,9 +290,71 @@ def project_detail(project):
             })
     finally:
         client.close()
+    changes = ""
+    if managed and draft:
+        changes = "\n".join(unified_diff(managed[1].splitlines(), draft[0].splitlines(),
+                                         fromfile="运行配置", tofile="已保存草稿", lineterm=""))
     return render_template("project.html", project=project, containers=details, managed=managed,
+                           changes=changes, checkpoint=checkpoint, base_hash=sha256(managed[1].encode()).hexdigest() if managed else "",
                            spec=spec, revision=request.form.get("revision", revision) if status == 409 else revision,
                            error=error, locked=status == 409, panel_revision=panel_revision), status, {"Cache-Control": "no-store"}
+
+
+@app.post("/workbench/project/<project>/compose/<action>")
+def compose_release(project, action):
+    if action not in {"apply", "rollback"}:
+        abort(404)
+    with operations, status_db() as conn:
+        managed = conn.execute("SELECT project,port,spec FROM managed WHERE project=?", (project,)).fetchone()
+        if not managed:
+            abort(404)
+        _, port, live = managed
+        previous = conn.execute(
+            "SELECT source,pinned,phase,backup_key FROM compose_releases WHERE project=?", (project,)
+        ).fetchone()
+        if action == "apply":
+            draft = conn.execute("SELECT spec,revision FROM compose_drafts WHERE project=?", (project,)).fetchone()
+            if previous and previous[2] != "applied":
+                abort(409, "上次 Compose 变更尚未恢复，请先回滚。")
+            if not draft or draft[0] == live or str(draft[1]) != request.form.get("revision") or (
+                sha256(live.encode()).hexdigest() != request.form.get("base")
+            ):
+                abort(409, "预览版本已变化，请重新打开项目核对差异。")
+            client = docker.from_env()
+            try:
+                pinned = pin_snapshot(live, service_containers(client, project, live))
+                backup_key = make_backup(conn, client, managed, "Compose 应用前")
+            except Exception:
+                app.logger.exception("无法创建 Compose 回滚点或备份：%s", project)
+                flash("回滚点或数据备份创建失败，应用已取消。", "error")
+                return redirect(url_for("project_detail", project=project))
+            finally:
+                client.close()
+            conn.execute("INSERT OR REPLACE INTO compose_releases VALUES(?,?,?,?,?)",
+                         (project, live, pinned, backup_key, "applying"))
+            target, rolled_back = draft[0], False
+        else:
+            if not previous or request.form.get("checkpoint") != previous[3]:
+                abort(409, "回滚点已变化，请重新打开项目。")
+            conn.execute("UPDATE compose_releases SET phase='rolling_back' WHERE project=?", (project,))
+            target, rolled_back = previous[1], True
+        conn.commit()
+        try:
+            deploy(project, port, target, pull=False, offline=rolled_back, remove_orphans=True)
+        except Exception:
+            app.logger.exception("Compose 部署失败：%s", project)
+            conn.execute("UPDATE compose_releases SET phase='failed' WHERE project=?", (project,))
+            flash("操作失败，已保留回滚点。请在项目详情页点击「回滚 Compose」。", "error")
+        else:
+            if rolled_back:
+                conn.execute("UPDATE managed SET spec=? WHERE project=?", (previous[0], project))
+                conn.execute("DELETE FROM compose_releases WHERE project=?", (project,))
+                flash("Compose 配置和运行镜像已回滚。", "success")
+            else:
+                conn.execute("UPDATE managed SET spec=? WHERE project=?", (target, project))
+                conn.execute("UPDATE compose_releases SET phase='applied' WHERE project=?", (project,))
+                flash("Compose 已应用，更新前备份和回滚点已保存。", "success")
+        return redirect(url_for("project_detail", project=project))
 
 
 @app.post("/containers/<action>")
@@ -569,6 +633,7 @@ def status_db():
     conn = db()
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS managed(project TEXT PRIMARY KEY, port INTEGER, spec TEXT);
+    CREATE TABLE IF NOT EXISTS compose_releases(project TEXT PRIMARY KEY, source TEXT NOT NULL, pinned TEXT NOT NULL, backup_key TEXT NOT NULL, phase TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS compose_drafts(project TEXT PRIMARY KEY, spec TEXT NOT NULL, revision INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS store_compatibility(source TEXT,path TEXT,reason TEXT,checked_at INTEGER,PRIMARY KEY(source,path));
     CREATE TABLE IF NOT EXISTS store_index(source TEXT, name TEXT, paths TEXT, PRIMARY KEY(source,name));
@@ -589,7 +654,7 @@ def managed_project(conn, container):
     return conn.execute("SELECT project,port,spec FROM managed WHERE project=?", (project,)).fetchone()
 
 
-def deploy(project, port, spec, pull, offline=False):
+def deploy(project, port, spec, pull, offline=False, remove_orphans=False):
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "compose.yaml"
@@ -599,6 +664,8 @@ def deploy(project, port, spec, pull, offline=False):
         if pull:
             cli(args + ["pull"], port=port, timeout=300)
         up = args + ["up", "-d", "--wait", "--wait-timeout", "90"]
+        if remove_orphans:
+            up += ["--remove-orphans"]
         if offline:
             up += ["--pull", "never"]
         cli(up, port=port, timeout=300)
@@ -625,6 +692,10 @@ def inspect_one(conn, container, action):
     mode = mode[0] if mode else "manual"
     if managed and len(yaml.safe_load(managed[2])["services"]) != 1:
         managed = None
+    if managed and action in {"upgrade", "scheduled"} and compose_recovery_pending(conn, managed[0]):
+        if action == "upgrade":
+            abort(409, "请先恢复未完成的 Compose 变更。")
+        return "等待 Compose 回滚"
     if action == "upgrade" and (not managed or mode == "locked"):
         abort(409, "仅可升级已受管且未锁定的单服务项目")
     previous = conn.execute("SELECT successful,notified FROM checks WHERE name=?", (name,)).fetchone() or (0, "")
@@ -728,7 +799,10 @@ def prune_backups(conn, project, root):
         "SELECT key FROM backups WHERE project=? ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET ?",
         (project, plan[0]),
     ).fetchall()
+    protected = conn.execute("SELECT backup_key FROM compose_releases WHERE project=?", (project,)).fetchone()
     for (key,) in obsolete:
+        if protected and key == protected[0]:
+            continue
         folder = root / key
         if not re.fullmatch(r"[a-f0-9]{32}", key) or folder.is_symlink():
             continue
@@ -946,7 +1020,14 @@ def stack_notice(conn, project, message, event):
     conn.commit()
 
 
+def compose_recovery_pending(conn, project):
+    return conn.execute("SELECT 1 FROM compose_releases WHERE project=? AND phase!='applied'",
+                        (project,)).fetchone() is not None
+
+
 def stack_action(conn, engine, project, action, fields=None):
+    if action in {"upgrade", "scheduled", "rollback"} and compose_recovery_pending(conn, project):
+        return "请先恢复未完成的 Compose 变更"
     managed = conn.execute("SELECT port,spec FROM managed WHERE project=?", (project,)).fetchone()
     if not managed or len(yaml.safe_load(managed[1])["services"]) < 2:
         return "项目不支持整组更新"
