@@ -58,6 +58,7 @@ if (picker) {
     if (active) refresh();
   });
 
+  document.addEventListener("project-tab-change", event => { if (active && event.detail !== "logs") pause(); });
   window.addEventListener("pagehide", pause);
 }
 
@@ -73,3 +74,43 @@ for (const form of document.querySelectorAll("[data-compose-confirm]")) {
     form.setAttribute("aria-busy", "true");
   });
 }
+
+const projectTabs = [...document.querySelectorAll("[data-project-tab]")];
+function selectProjectTab(tab, updateAddress) {
+  for (const candidate of projectTabs) {
+    const selected = candidate === tab;
+    candidate.setAttribute("aria-selected", String(selected));
+    candidate.tabIndex = selected ? 0 : -1;
+    document.getElementById(candidate.getAttribute("aria-controls")).hidden = !selected;
+  }
+  if (updateAddress && location.href !== tab.href) history.pushState(null, "", tab.href);
+  document.dispatchEvent(new CustomEvent("project-tab-change", {detail: tab.dataset.projectTab}));
+}
+
+for (const tab of projectTabs) {
+  tab.addEventListener("click", event => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    selectProjectTab(tab, true);
+  });
+  tab.addEventListener("keydown", event => {
+    const index = projectTabs.indexOf(tab);
+    const last = projectTabs.length - 1;
+    const next = {
+      ArrowLeft: (index + last) % projectTabs.length,
+      ArrowRight: (index + 1) % projectTabs.length,
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    projectTabs[next].focus();
+    selectProjectTab(projectTabs[next], true);
+  });
+}
+
+window.addEventListener("popstate", () => {
+  const key = new URLSearchParams(location.search).get("tab");
+  const tab = projectTabs.find(item => item.dataset.projectTab === key) || projectTabs[0];
+  if (tab) selectProjectTab(tab, false);
+});
