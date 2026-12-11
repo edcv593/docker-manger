@@ -9,10 +9,19 @@
 </head>
 <body>
 <main class="project-detail">
-  <a class="btn" href="{{url_for('home',_anchor='workbench')}}">← 工作台</a>
-  <h1>{{project}}</h1>
-  <div class="project-detail-grid">
-    <section class="detail-panel">
+  <div class="project-heading">
+    <a class="project-back" href="{{url_for('home',_anchor='workbench')}}">← 工作台</a>
+    <h1>{{project}}</h1>
+    <span class="meta">{{containers|length}} 个容器{% if managed %} · 面板管理{% endif %}</span>
+  </div>
+  {% set tabs = [('containers','容器'), ('logs','实时日志'), ('compose','Compose 配置'), ('backups','备份'), ('rollback','回滚')] %}
+  <nav class="project-tabs" role="tablist" aria-label="项目详情">
+    {% for key,label in tabs %}
+    <a id="tab-{{key}}" role="tab" href="{{url_for('project_detail',project=project,tab=key)}}" data-project-tab="{{key}}" aria-controls="panel-{{key}}" aria-selected="{{'true' if tab == key else 'false'}}" tabindex="{{0 if tab == key else -1}}">{{label}}</a>
+    {% endfor %}
+  </nav>
+  {% for tone,message in get_flashed_messages(with_categories=true) %}<p class="notice" data-tone="{{tone}}" role="status">{{message}}</p>{% endfor %}
+  <section class="detail-panel project-tab-panel" id="panel-containers" role="tabpanel" aria-labelledby="tab-containers" {% if tab != 'containers' %}hidden{% endif %}>
       <h2>容器</h2>
       {% for item in containers %}
       <div class="detail-container">
@@ -24,7 +33,7 @@
       </div>
       {% else %}<p class="meta">当前没有容器。</p>{% endfor %}
     </section>
-    <section class="detail-panel">
+    <section class="detail-panel project-tab-panel" id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" {% if tab != 'logs' %}hidden{% endif %}>
       <h2>实时日志</h2>
       {% if containers %}
       <div class="log-toolbar">
@@ -35,10 +44,8 @@
       <pre id="live-log" tabindex="0">点击「开始刷新」查看最近日志。</pre>
       {% else %}<p class="meta">当前没有可读取的容器日志。</p>{% endif %}
     </section>
-  </div>
-  <section class="detail-panel">
+  <section class="detail-panel project-tab-panel" id="panel-compose" role="tabpanel" aria-labelledby="tab-compose" {% if tab != 'compose' %}hidden{% endif %}>
     <h2>Compose 配置</h2>
-    {% for tone,message in get_flashed_messages(with_categories=true) %}<p class="chip on" role="status">{{message}}</p>{% endfor %}
     {% if error %}<p class="compose-error" role="alert">{{error}}</p>{% endif %}
     {% if managed %}
     <p id="compose-help" class="meta">保存草稿会校验 YAML 和 Compose 配置。部署配置仍以当前运行版本为准。</p>
@@ -63,6 +70,18 @@
       {% endif %}
     </section>
     {% endif %}
+    {% else %}<p class="meta">此项目由外部工具创建。Compose 配置请在原部署工具中管理。</p>{% endif %}
+  </section>
+  <section class="detail-panel project-tab-panel" id="panel-backups" role="tabpanel" aria-labelledby="tab-backups" {% if tab != 'backups' %}hidden{% endif %}>
+    <h2>备份与数据恢复</h2>
+    {% if managed %}
+      {% if backup[3] %}<p class="meta">{{backup[3]}}</p>{% endif %}
+      {% set in_project_detail = true %}
+      <div class="project-backup-tools">{% include "_project_backups.html" %}</div>
+    {% else %}<p class="meta">请在原部署工具中管理此项目的数据备份。</p>{% endif %}
+  </section>
+  <section class="detail-panel project-tab-panel" id="panel-rollback" role="tabpanel" aria-labelledby="tab-rollback" {% if tab != 'rollback' %}hidden{% endif %}>
+    <h2>回滚</h2>
     {% if checkpoint %}
     <section class="compose-preview">
       <h3>Compose 回滚点</h3>
@@ -76,7 +95,18 @@
       </form>
     </section>
     {% endif %}
-    {% else %}<p class="meta">此项目由外部工具创建。Compose 配置请在原部署工具中管理。</p>{% endif %}
+    {% if image_rollback %}
+      <div class="compose-preview">
+        <h3>镜像更新回滚点</h3>
+        <form method="post" action="/projects/rollback" data-compose-confirm="确认回滚到上一次镜像更新前？">
+          <input type="hidden" name="csrf" value="{{session.csrf}}">
+          <input type="hidden" name="project" value="{{project}}">
+          <input type="hidden" name="return_to" value="project">
+          <button class="danger">回滚镜像更新</button>
+        </form>
+      </div>
+    {% endif %}
+    {% if not checkpoint and not image_rollback %}<p class="meta">暂无可用的回滚点。</p>{% endif %}
   </section>
 </main>
 </body>
