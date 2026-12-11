@@ -153,6 +153,14 @@ def home():
                         LEFT JOIN store_metadata m ON i.source=m.source AND i.name=m.name
                         ORDER BY lower(i.name),i.source
                     """)]
+        blocked = {(source, path): reason for source, path, reason in conn.execute(
+            "SELECT source,path,reason FROM store_compatibility WHERE checked_at > ?",
+            (int(time.time()) - 86400,))}
+        compatible_listings = []
+        for source, name, paths, meta in listings:
+            available = [path for path in paths if (source, path) not in blocked]
+            reason = blocked.get((source, paths[0])) if paths and not available else ""
+            compatible_listings.append((source, name, available, {**meta, "blocked_reason": reason}))
         stack_controls = {}
         backup_controls = {}
         backup_settings = {row[0]: row[1:] for row in conn.execute(
@@ -180,7 +188,7 @@ def home():
         app_info.update(title=meta.get("title") or app_info["name"], categories=categories,
                         icon=meta.get("icon"), description=meta.get("description") or app_info["description"])
     catalog_apps = {**official, **dict(apps)}
-    apps, listings, categories = browse_catalog(apps, listings, projects, request.args.get("configure"))
+    apps, listings, categories = browse_catalog(apps, compatible_listings, projects, request.args.get("configure"))
 
     container_ids = {name: index for index, (name, *_) in enumerate(sorted(rows), start=1)}
     installed = []
@@ -251,7 +259,7 @@ def browse_catalog(apps, listings, installed, configure):
     for source, name, paths, meta in listings:
         identity = "".join(char for char in name.casefold() if char.isalnum())
         key = source + "-" + name.lower().replace("_", "-")
-        rank = (key != configure, key not in installed, 1 + sources[source])
+        rank = (key != configure, key not in installed, 1 + sources[source] if paths else 10)
         if identity not in chosen or rank < chosen[identity][0]:
             chosen[identity] = (rank, None, (source, name, paths, meta))
 
@@ -304,6 +312,7 @@ def sync_online_catalogs():
         metadata = catalog_metadata(source, listings)
         with status_db() as conn:
             conn.execute("DELETE FROM store_index WHERE source=?", (source,))
+            conn.execute("DELETE FROM store_compatibility WHERE source=?", (source,))
             conn.executemany("INSERT INTO store_index VALUES(?,?,?)",
                              ((source, name, json.dumps(sorted(paths))) for name, paths in listings.items()))
             conn.executemany("INSERT OR REPLACE INTO store_metadata VALUES(?,?,?)",
@@ -321,6 +330,7 @@ def sync_fnos_catalog():
         return redirect("/#store")
     with status_db() as conn:
         conn.execute("DELETE FROM store_index WHERE source='fnos'")
+        conn.execute("DELETE FROM store_compatibility WHERE source='fnos'")
         conn.executemany("INSERT INTO store_index VALUES('fnos',?,?)",
                          ((name,json.dumps(paths)) for name,paths in listings.items()))
         conn.executemany("INSERT OR REPLACE INTO store_metadata VALUES('fnos',?,?)",
@@ -344,8 +354,16 @@ def import_online_template():
             meta, service = fetch_template(source, path, version)
         else:
             meta, service = fetch_template(source, path)
-    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as error:
-        flash(str(error), "error")
+    except OSError:
+        flash("暂时无法读取上游模板，请稍后重试。", "error")
+        return redirect("/#store")
+    except (ValueError, TypeError, AttributeError, yaml.YAMLError) as error:
+        reason = str(error) if isinstance(error, ValueError) else "模板格式无法解析"
+        if source in {"1panel", "casaos", "fnos"}:
+            with status_db() as conn:
+                conn.execute("INSERT OR REPLACE INTO store_compatibility VALUES(?,?,?,?)",
+                             (source, path, reason, int(time.time())))
+        flash(f"模板检查未通过：{reason}。尚未部署容器。", "error")
         return redirect("/#store")
     key = source + "-" + meta["name"].lower().replace("_", "-")
     with status_db() as conn:
@@ -412,6 +430,7 @@ def status_db():
     conn = db()
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS managed(project TEXT PRIMARY KEY, port INTEGER, spec TEXT);
+    CREATE TABLE IF NOT EXISTS store_compatibility(source TEXT,path TEXT,reason TEXT,checked_at INTEGER,PRIMARY KEY(source,path));
     CREATE TABLE IF NOT EXISTS store_index(source TEXT, name TEXT, paths TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS store_metadata(source TEXT, name TEXT, meta TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS online_templates(key TEXT PRIMARY KEY, source TEXT, meta TEXT, spec TEXT);
@@ -436,6 +455,7 @@ def deploy(project, port, spec, pull, offline=False):
         file = Path(tmp) / "compose.yaml"
         file.write_text(spec, encoding="utf-8")
         args = ["compose", "-p", project, "-f", str(file)]
+        cli(args + ["config", "--quiet"], port=port, timeout=30)
         if pull:
             cli(args + ["pull"], port=port, timeout=300)
         up = args + ["up", "-d", "--wait", "--wait-timeout", "90"]

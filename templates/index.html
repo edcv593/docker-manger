@@ -87,15 +87,22 @@
       {% for source,name,paths,meta in listings %}
       <article class="card store-app" data-category="{{meta.categories|tojson|forceescape}}">
         {{app_identity(meta.icon, meta.title or name, meta.description)}}
-        {% if paths|length == 1 %}
+        {% if meta.blocked_reason %}
+        <button class="store-action" data-open="store-blocked-{{loop.index}}">不兼容</button>
+        {% elif paths|length == 1 %}
         <form action="/store/import" method="post">{{csrf()}}
           <input type="hidden" name="source" value="{{source}}">
           <input type="hidden" name="path" value="{{paths[0]}}">
-          <button class="store-action">安装</button>
+          <button class="store-action">检查兼容性</button>
         </form>
-        {% else %}<button class="store-action" data-open="store-version-{{loop.index}}">安装</button>{% endif %}
+        {% else %}<button class="store-action" data-open="store-version-{{loop.index}}">检查兼容性</button>{% endif %}
       </article>
-      {% if paths|length > 1 %}
+      {% if meta.blocked_reason %}
+      <dialog id="store-blocked-{{loop.index}}">
+        <div class="top"><h2>{{meta.title or name}}暂不可安装</h2><button data-close aria-label="关闭">×</button></div>
+        <p>{{meta.blocked_reason}}</p>
+      </dialog>
+      {% elif paths|length > 1 %}
       <dialog id="store-version-{{loop.index}}">
         <div class="top"><h2>安装 {{meta.title or name}}</h2><button data-close aria-label="关闭">×</button></div>
         <form action="/store/import" method="post">{{csrf()}}

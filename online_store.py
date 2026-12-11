@@ -2,6 +2,7 @@
 import ipaddress
 import re
 from pathlib import PurePosixPath
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import yaml
@@ -22,8 +23,13 @@ def fetch_template(source, path, version=None):
     if not match:
         raise ValueError("模板路径格式不正确")
     url = f"https://raw.githubusercontent.com/{repo}/main/{match[0]}"
-    with urlopen(url, timeout=15) as response:
-        text = response.read(131073)
+    try:
+        with urlopen(url, timeout=15) as response:
+            text = response.read(131073)
+    except HTTPError as error:
+        if error.code in (404, 410):
+            raise ValueError("上游已移除这个模板版本") from error
+        raise
     if len(text) > 131072:
         raise ValueError("模板超过 128 KiB")
     template = text.decode("utf-8-sig")
@@ -51,8 +57,12 @@ def normalize(source, name, spec):
         raise ValueError("模板依赖额外的 Compose 资源")
     service = next(iter(services.values()))
     allowed = {"image", "ports", "volumes", "environment", "restart", "container_name", "labels", "command", "user", "deploy", "x-casaos"}
-    if not isinstance(service, dict) or set(service) - allowed:
-        raise ValueError("模板包含当前尚不支持的服务配置")
+    if not isinstance(service, dict):
+        raise ValueError("服务配置必须是键值映射")
+    unsupported = sorted(set(service) - allowed, key=str)
+    if unsupported:
+        name = next(iter(services))
+        raise ValueError(f"服务 {name} 包含暂不支持的字段：{', '.join(map(str, unsupported))}")
     image = service.get("image", "")
     if not isinstance(image, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./_:@-]*", image):
         raise ValueError("模板需要明确指定镜像")

@@ -251,6 +251,30 @@ volumes:
         self.assertEqual([name for _, name, _, _ in remote], ["emby"])
         self.assertEqual(categories, ["影音娱乐"])
 
+    def test_store_preflight_marks_unsupported_template(self):
+        center.worker_started = True
+        client = center.app.test_client()
+        auth = {"Authorization": "Basic YWRtaW46dGVzdC1vbmx5"}
+        path = "Apps/PreflightExample/docker-compose.yml"
+        with center.status_db() as conn:
+            conn.execute("INSERT INTO store_index VALUES(?,?,?)",
+                         ("casaos", "PreflightExample", f'["{path}"]'))
+        with patch("app.docker.from_env") as engine, patch("app.deploy") as deploy:
+            engine.return_value.containers.list.return_value = []
+            page = client.get("/", headers=auth)
+            self.assertIn("检查兼容性", page.text)
+            with client.session_transaction() as session:
+                fields = {"csrf": session["csrf"], "source": "casaos", "path": path}
+            with patch("app.fetch_template", side_effect=OSError):
+                page = client.post("/store/import", headers=auth, data=fields, follow_redirects=True)
+                self.assertIn("请稍后重试", page.text)
+                self.assertNotIn("PreflightExample暂不可安装", page.text)
+            with patch("app.fetch_template", side_effect=ValueError("服务 web 包含暂不支持的字段：privileged")):
+                page = client.post("/store/import", headers=auth, data=fields, follow_redirects=True)
+                self.assertIn("PreflightExample暂不可安装", page.text)
+                self.assertIn("privileged", page.text)
+            deploy.assert_not_called()
+
     def test_fnos_public_template(self):
         from io import BytesIO
         from online_store import fetch_template, configured_spec
