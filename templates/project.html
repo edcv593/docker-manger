@@ -49,6 +49,33 @@
       <textarea id="compose-editor" aria-describedby="compose-help" spellcheck="false" name="compose" rows="16" required>{{spec}}</textarea>
       {% if locked %}<a class="btn" href="{{url_for('project_detail',project=project)}}">重新打开项目</a>{% else %}<button class="primary">校验并保存草稿</button>{% endif %}
     </form>
+    {% if changes %}
+    <section class="compose-preview">
+      <h3>预览已保存草稿</h3>
+      <pre tabindex="0">{% for line in changes.splitlines() %}<span class="{{'diff-add' if line.startswith('+') else 'diff-remove' if line.startswith('-') else ''}}">{{line}}</span>{{'\n'}}{% endfor %}</pre>
+      {% if not checkpoint or checkpoint[0] == "applied" %}
+      <form method="post" data-compose-confirm="应用前会备份项目数据，服务可能短暂中断。确认应用已保存草稿？" action="{{url_for('compose_release',project=project,action='apply')}}">
+        <input type="hidden" name="csrf" value="{{session.csrf}}">
+        <input type="hidden" name="revision" value="{{revision}}">
+        <input type="hidden" name="base" value="{{base_hash}}">
+        <button class="primary">备份并应用草稿</button>
+      </form>
+      {% endif %}
+    </section>
+    {% endif %}
+    {% if checkpoint %}
+    <section class="compose-preview">
+      <h3>Compose 回滚点</h3>
+      {% if checkpoint[0] != "applied" %}<p class="compose-error">项目变更尚未确认完成，可回滚到应用前。</p>{% endif %}
+      <p class="meta">恢复应用前的 Compose 和镜像。数据可在工作台的备份与恢复中单独恢复。</p>
+      <form method="post" data-compose-confirm="确认恢复应用前的 Compose 配置和镜像？" action="{{url_for('compose_release',project=project,action='rollback')}}">
+        <input type="hidden" name="csrf" value="{{session.csrf}}">
+        <input type="hidden" name="checkpoint" value="{{checkpoint[1]}}">
+        <button class="danger">回滚 Compose</button>
+        <a class="btn" href="{{url_for('download_backup',project=project,snapshot=checkpoint[1])}}">下载应用前备份</a>
+      </form>
+    </section>
+    {% endif %}
     {% else %}<p class="meta">此项目由外部工具创建。Compose 配置请在原部署工具中管理。</p>{% endif %}
   </section>
 </main>
