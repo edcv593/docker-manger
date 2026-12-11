@@ -85,6 +85,33 @@ class WebFlow(unittest.TestCase):
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertEqual(response.data, b"<script>log</script>")
 
+    def test_project_compose_draft_validates_and_preserves_deployment(self):
+        center.worker_started = True
+        client = center.app.test_client()
+        auth = {"Authorization": "Basic YWRtaW46dGVzdC1vbmx5"}
+        name = "draft-test"
+        original = "services: {web: {image: nginx:alpine}}"
+        edited = "services: {web: {image: nginx:stable}}"
+        path = "/workbench/project/" + name
+        with center.status_db() as conn:
+            conn.execute("INSERT INTO managed VALUES(?,?,?)", (name, 18095, original))
+        with patch("app.docker.from_env") as engine, patch("app.cli") as validate, patch("app.deploy") as deploy:
+            engine.return_value.containers.list.return_value = []
+            page = client.get(path, headers=auth)
+            self.assertIn(original, page.text)
+            with client.session_transaction() as session:
+                fields = {"csrf":session["csrf"], "revision":"0", "compose":"services: ["}
+            self.assertEqual(client.post(path, headers=auth, data=fields).status_code, 400)
+            validate.assert_not_called()
+            fields["compose"] = edited
+            self.assertEqual(client.post(path, headers=auth, data=fields).status_code, 302)
+            self.assertIn(edited, client.get(path, headers=auth).text)
+            self.assertEqual(client.post(path, headers=auth, data=fields).status_code, 409)
+            validate.assert_called_once()
+            deploy.assert_not_called()
+        with center.status_db() as conn:
+            self.assertEqual(conn.execute("SELECT spec FROM managed WHERE project=?", (name,)).fetchone()[0], original)
+
     def test_fn_import(self):
         path = center.fn_sources / "demo"
         (path / "app/docker").mkdir(parents=True,exist_ok=True)
