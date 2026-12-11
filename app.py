@@ -1,5 +1,6 @@
 from hashlib import sha256
 from difflib import unified_diff
+from concurrent.futures import ThreadPoolExecutor
 from ipaddress import ip_address
 import hmac
 import base64
@@ -25,6 +26,7 @@ panel_revision = sha256(b"".join(
 BACKUP_BUNDLE_LIMIT = int(os.getenv("BACKUP_UPLOAD_LIMIT_BYTES", str(1024**3)))
 app.config["MAX_CONTENT_LENGTH"] = BACKUP_BUNDLE_LIMIT + 1048576
 app.add_template_filter(catalog_category, "catalog_type")
+app.add_template_filter(lambda stamp: time.strftime("%m-%d %H:%M", time.gmtime(stamp + 28800)), "check_time")
 data = Path(os.getenv("DATA_DIR", "/data"))
 data.mkdir(exist_ok=True)
 app.secret_key = os.urandom(32)
@@ -165,6 +167,11 @@ def home():
             available = [path for path in paths if (source, path) not in blocked]
             reason = blocked.get((source, paths[0])) if paths and not available else ""
             compatible_listings.append((source, name, available, {**meta, "blocked_reason": reason}))
+        image_checks = {}
+        for project, service, reference, state, detail, checked_at in conn.execute(
+            "SELECT project,service,reference,state,detail,checked_at FROM project_image_checks"
+        ):
+            image_checks.setdefault(project, {})[service] = (reference, state, detail, checked_at)
         stack_controls = {}
         backup_controls = {}
         backup_settings = {row[0]: row[1:] for row in conn.execute(
@@ -208,7 +215,7 @@ def home():
             "updates": sum(checks.get(item["name"], ("",))[0] == "有更新" for item in services),
             "url": next((item["url"] for item in services if item["state"] == "running" and item["url"]), ""),
         })
-    return render_template("index.html", installed=installed, app_by_project={item["key"]: item for item in installed}, container_ids=container_ids, panel_revision=panel_revision, bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
+    return render_template("index.html", installed=installed, app_by_project={item["key"]: item for item in installed}, container_ids=container_ids, panel_revision=panel_revision, bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, image_checks=image_checks, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
 
 
 @app.route("/workbench/project/<project>", methods=["GET", "POST"])
@@ -226,11 +233,16 @@ def project_detail(project):
             for key, created, kind in conn.execute(
                 "SELECT key,created,kind FROM backups WHERE project=? ORDER BY created DESC,rowid DESC", (project,))
         ]
+        image_settings = conn.execute(
+            "SELECT mode,state,rollback_spec IS NOT NULL,notification FROM stack_updates WHERE project=?", (project,)
+        ).fetchone() or ("manual", "未检查", False, "")
+        results = {service: (reference, state, detail, stamp) for service, reference, state, detail, stamp in conn.execute(
+            "SELECT service,reference,state,detail,checked_at FROM project_image_checks WHERE project=?", (project,))}
         image_rollback = conn.execute(
             "SELECT 1 FROM stack_updates WHERE project=? AND rollback_spec IS NOT NULL", (project,)
         ).fetchone() is not None
     tab = "compose" if request.method == "POST" else request.args.get("tab", "containers")
-    if tab not in {"containers", "logs", "compose", "backups", "rollback"}:
+    if tab not in {"containers", "logs", "compose", "updates", "backups", "rollback"}:
         tab = "containers"
     plan = (*plan[:3], time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(plan[3])) if plan[3] else "")
     spec, revision = draft or (managed[1] if managed else "", 0)
@@ -315,7 +327,9 @@ def project_detail(project):
                            changes=changes, checkpoint=checkpoint, base_hash=sha256(managed[1].encode()).hexdigest() if managed else "",
                            spec=spec, revision=request.form.get("revision", revision) if status == 409 else revision,
                            error=error, locked=status == 409, panel_revision=panel_revision,
-                           tab=tab, backup=backup, plan=plan, snapshots=snapshots, image_rollback=image_rollback), status, {"Cache-Control": "no-store"}
+                           tab=tab, backup=backup, plan=plan, snapshots=snapshots, image_rollback=image_rollback,
+                           image_settings=image_settings, image_results=results,
+                           image_services=yaml.safe_load(managed[1])["services"] if managed else {}), status, {"Cache-Control": "no-store"}
 
 
 @app.post("/workbench/project/<project>/compose/<action>")
@@ -782,7 +796,7 @@ import threading
 import time
 from urllib.request import Request, urlopen
 from sources import portable_sources
-from updates import check, cli
+from updates import check, check_error, cli
 from project_updates import image_spec, pin_snapshot, service_containers
 from project_backups import apply_snapshot, backup_targets, export_bundle, quiesce, stage_bundle, validated_snapshot, verify_database, write_snapshot
 
@@ -806,6 +820,7 @@ def status_db():
     CREATE TABLE IF NOT EXISTS backup_settings(project TEXT PRIMARY KEY, db_container TEXT, db_name TEXT, auto INTEGER, state TEXT);
     CREATE TABLE IF NOT EXISTS backup_plans(project TEXT PRIMARY KEY, hours INTEGER NOT NULL, keep_count INTEGER NOT NULL, alert INTEGER NOT NULL, next_run INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS backups(project TEXT, key TEXT, created INTEGER, kind TEXT, PRIMARY KEY(project,key));
+    CREATE TABLE IF NOT EXISTS project_image_checks(project TEXT NOT NULL, service TEXT NOT NULL, reference TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL, checked_at INTEGER NOT NULL, PRIMARY KEY(project,service));
     CREATE TABLE IF NOT EXISTS stack_updates(project TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual', state TEXT NOT NULL DEFAULT '未检查', rollback_spec TEXT, rollback_source TEXT, notified TEXT, notification TEXT);
     CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS checks(name TEXT PRIMARY KEY, state TEXT, detail TEXT, successful INTEGER, notified TEXT);
@@ -1191,6 +1206,32 @@ def compose_recovery_pending(conn, project):
                         (project,)).fetchone() is not None
 
 
+def inspect_project_images(conn, project, containers, services):
+    def inspect(name):
+        reference = services[name]["image"]
+        try:
+            status, digest = check(containers[name], reference)
+            return name, reference, status, digest, ""
+        except Exception as error:
+            return name, reference, "检查失败", "", check_error(error)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        samples = list(pool.map(inspect, sorted(containers)))
+    stamp = int(time.time())
+    conn.execute("DELETE FROM project_image_checks WHERE project=?", (project,))
+    for name, reference, status, _, detail in samples:
+        conn.execute("INSERT INTO project_image_checks VALUES(?,?,?,?,?,?)",
+                     (project, name, reference, status, detail, stamp))
+        container_name = containers[name].name
+        if isinstance(container_name, str):
+            conn.execute("""
+                INSERT INTO checks VALUES(?,?,?,?,?)
+                ON CONFLICT(name) DO UPDATE SET state=excluded.state,detail=excluded.detail,
+                    successful=CASE WHEN excluded.successful>0 THEN excluded.successful ELSE checks.successful END
+            """, (container_name, status, detail, stamp if status != "检查失败" else 0, ""))
+    return [(name, status, digest) for name, _, status, digest, _ in samples]
+
+
 def stack_action(conn, engine, project, action, fields=None):
     if action in {"upgrade", "scheduled", "rollback"} and compose_recovery_pending(conn, project):
         return "请先恢复未完成的 Compose 变更"
@@ -1216,25 +1257,37 @@ def stack_action(conn, engine, project, action, fields=None):
     if action == "rollback" and not saved:
         return "没有可用的回滚点"
     current = None
+    containers = {}
     try:
         containers = service_containers(engine, project, source)
         if action != "rollback":
-            tags = {name: fields.get("tag_"+name, "").strip() for name in containers} if fields else {}
+            tags = {name: fields.get("tag_" + name, "").strip() for name in containers} if fields and action == "upgrade" else {}
             changed_tags = {name: tag for name, tag in tags.items() if tag}
-            target = image_spec(source, changed_tags)
-            if not changed_tags:
-                services = yaml.safe_load(source)["services"]
-                changes = [(name, digest) for name,c in containers.items()
-                           for status,digest in [check(c, services[name]["image"])] if status == "有更新"]
-                if not changes:
-                    conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("已是当前版本", project))
-                    return "项目已是当前版本"
-                event = json.dumps(sorted(changes))
-                if action == "check" or (action == "scheduled" and mode != "auto"):
-                    conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("有更新", project))
-                    if event != notified and mode != "locked":
-                        stack_notice(conn, project, "检测到项目更新", event)
-                    return "检测到项目更新"
+            try:
+                target = image_spec(source, changed_tags)
+            except (KeyError, ValueError):
+                return "镜像标签无效，请检查输入。"
+            services = yaml.safe_load(target)["services"]
+            results = inspect_project_images(conn, project, containers, services)
+            changes = [(name, digest) for name, status, digest in results if status == "有更新"]
+            failures = sum(status == "检查失败" for _, status, _ in results)
+            if failures:
+                state = f"{failures} 个服务检查失败，已找到 {len(changes)} 项更新"
+                conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (state, project))
+                return state
+            if not changes and not changed_tags:
+                if all(status == "固定摘要" for _, status, _ in results):
+                    state = "项目使用固定摘要"
+                else:
+                    state = "已是当前版本"
+                conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (state, project))
+                return "项目已是当前版本" if state == "已是当前版本" else state
+            event = json.dumps(sorted(changes))
+            if action == "check" or (action == "scheduled" and mode != "auto"):
+                conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("有更新", project))
+                if event != notified and mode != "locked":
+                    stack_notice(conn, project, "检测到项目更新", event)
+                return "检测到项目更新"
         if action != "rollback":
             try:
                 backup_before_update(conn, managed=(project, port, source), engine=engine)
@@ -1271,6 +1324,10 @@ def stack_action(conn, engine, project, action, fields=None):
         stack_notice(conn, project, failure, failure)
         return failure
     completed = "回滚完成" if rolling_back else "更新完成"
+    conn.execute("DELETE FROM project_image_checks WHERE project=?", (project,))
+    for container in containers.values():
+        if isinstance(container.name, str):
+            conn.execute("UPDATE checks SET state=?,detail='' WHERE name=?", ("待复查", container.name))
     conn.execute("UPDATE managed SET spec=? WHERE project=?", (saved_source if rolling_back else target, project))
     conn.execute("UPDATE stack_updates SET state=?,rollback_spec=?,rollback_source=? WHERE project=?",
                  (completed, current, source, project))
@@ -1293,7 +1350,7 @@ def project_action(action):
     finally:
         engine.close()
     if request.form.get("return_to") == "project":
-        return redirect(url_for("project_detail", project=request.form["project"], tab="rollback"))
+        return redirect(url_for("project_detail", project=request.form["project"], tab="rollback" if action == "rollback" else "updates"))
     return redirect("/#workbench")
 
 
