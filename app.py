@@ -427,7 +427,19 @@ def project_container_stats(project, name):
         memory = sample.get("memory_stats") or {}
         memory_details = memory.get("stats") or {}
         cache = memory_details.get("total_inactive_file", memory_details.get("inactive_file", 0))
+        networks = sample.get("networks") or {}
+        block = sample.get("blkio_stats") or {}
+        io_entries = block.get("io_service_bytes_recursive") or block.get("io_service_bytes") or []
+        io = {}
+        for entry in io_entries:
+            op = entry.get("op", "").lower()
+            if op in ("read", "write"):
+                io[op] = io.get(op, 0) + entry.get("value", 0)
         return jsonify(running=True, cpu=usage.get("total_usage"), system=cpu.get("system_cpu_usage"),
+                       rx=sum(net.get("rx_bytes", 0) for net in networks.values()) if networks else None,
+                       tx=sum(net.get("tx_bytes", 0) for net in networks.values()) if networks else None,
+                       read=io.get("read", 0) if io else None,
+                       write=io.get("write", 0) if io else None,
                        cpus=cpu.get("online_cpus") or len(usage.get("percpu_usage") or []) or 1,
                        memory=max(0, memory["usage"] - cache) if "usage" in memory else None,
                        limit=memory.get("limit"))
