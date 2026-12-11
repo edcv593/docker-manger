@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
-from updates import check, config_digest
+from updates import check, config_digest, version_tags
 
 class TestUpdates(unittest.TestCase):
     def setUp(self):
@@ -25,3 +25,13 @@ class TestUpdates(unittest.TestCase):
             self.assertEqual(check(c)[0], "有更新")
         c.attrs["Config"]["Image"] = "example@sha256:abc"
         self.assertEqual(check(c)[0], "固定摘要")
+
+    def test_version_selection_keeps_flavor_and_platform(self):
+        from io import BytesIO
+        data = {"results":[{"name":"ubuntu-7.4.9"},{"name":"ubuntu-7.4.12"},
+                           {"name":"ubuntu-7.4.4"},{"name":"ubuntu-7.4.10-rc1"},
+                           {"name":"alpine-7.4.18"},
+                           {"name":"ubuntu-7.4.20","images":[{"os":"linux","architecture":"arm64"}]}]}
+        with patch("updates.urlopen",return_value=BytesIO(json.dumps(data).encode())):
+            tags, _ = version_tags("zabbix/zabbix-java-gateway:ubuntu-7.4.5", self.image)
+        self.assertEqual(tags, ["ubuntu-7.4.12", "ubuntu-7.4.9"])
