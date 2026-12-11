@@ -40,9 +40,7 @@
     </article>
     {% endfor %}
   </div>
-  {% for n,state,l,w,url in rows %}
-  {% set title = n %}
-<dialog id="manage-{{loop.index}}" data-container="{{n}}"><div class="top"><h2>{{title}}</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{n}}</p><form action="/links" method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>内网地址<input type="url" name="lan" value="{{l}}"></label><label>外网地址<input type="url" name="wan" value="{{w}}"></label><button class="primary">保存地址</button></form><form method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>镜像更新策略<select name="mode">{% for k,label in [('manual','手动'),('locked','锁定'),('auto','自动（受管单服务）')] %}<option value="{{k}}" {% if policies.get(n,'manual')==k %}selected{% endif %}>{{label}}</option>{% endfor %}</select></label><p class="meta">{{checks.get(n,['',''])[1]}}</p><div class="actions"><button formaction="/updates/policy">保存策略</button><button formaction="/updates/check">检查更新</button><button formaction="/updates/upgrade">立即更新</button></div></form></dialog>{% endfor %}<p class="empty" hidden>没有匹配的应用或容器</p></section>
+<p class="empty" hidden>没有匹配的应用或容器</p></section>
 <section id="store" hidden>
 <div class="installed-heading"><h1>应用商店</h1>
 <details class="catalog-sync"><summary>同步目录</summary><div class="sync-actions">
@@ -170,6 +168,9 @@
 </tbody></table></div></details></article>
 {% endfor %}
 </div><p class="empty" hidden>没有匹配的容器项目</p></section>
+  {% for n,state,l,w,url in rows %}
+  {% set title = n %}
+<dialog id="manage-{{loop.index}}" data-container="{{n}}"><div class="top"><h2>{{title}}</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{n}}</p><form action="/links" method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>内网地址<input type="url" name="lan" value="{{l}}"></label><label>外网地址<input type="url" name="wan" value="{{w}}"></label><button class="primary">保存地址</button></form><form method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>镜像更新策略<select name="mode">{% for k,label in [('manual','手动'),('locked','锁定'),('auto','自动（受管单服务）')] %}<option value="{{k}}" {% if policies.get(n,'manual')==k %}selected{% endif %}>{{label}}</option>{% endfor %}</select></label><p class="meta">{{checks.get(n,['',''])[1]}}</p><div class="actions"><button formaction="/updates/policy">保存策略</button><button formaction="/updates/check">检查更新</button><button formaction="/updates/upgrade">立即更新</button></div></form></dialog>{% endfor %}
 </main></div>
 <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-text"><form method="dialog"><h2 id="confirm-title">确认操作</h2><p id="confirm-text"></p><div class="actions"><button value="cancel" autofocus>取消</button><button id="confirm-apply" class="danger" value="proceed">继续</button></div></form></dialog>
 <script defer src="{{url_for('static',filename='panel.js', v=panel_revision)}}"></script></body></html>
