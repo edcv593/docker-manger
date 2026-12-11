@@ -1,17 +1,17 @@
 <form method="post" action="/backups/policy"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="project" value="{{project}}">{% if in_project_detail %}<input type="hidden" name="return_to" value="project">{% endif %}
-<label>MySQL / MariaDB 容器名称<input name="db_container" value="{{backup[0]}}" placeholder="可选"></label>
+{% if in_project_detail %}<h3>数据源</h3>{% endif %}<label>MySQL / MariaDB 容器名称<input name="db_container" value="{{backup[0]}}" placeholder="可选"></label>
 <label>数据库名<input name="db_name" value="{{backup[1]}}" placeholder="可选"></label>
 <label><span><input type="checkbox" name="auto" value="yes" {% if backup[2] %}checked{% endif %}> 更新前自动备份</span></label>
 <button>保存备份设置</button></form>
 <form method="post" action="/backups/plan"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="project" value="{{project}}">{% if in_project_detail %}<input type="hidden" name="return_to" value="project">{% endif %}
-<label>备份间隔（小时，0 为关闭）<input name="hours" type="number" min="0" max="8760" value="{{plan[0]}}" required></label>
+{% if in_project_detail %}<h3>定时备份</h3>{% endif %}<label>备份间隔（小时，0 为关闭）<input name="hours" type="number" min="0" max="8760" value="{{plan[0]}}" required></label>
 <label>保留最近份数<input name="keep" type="number" min="1" max="200" value="{{plan[1]}}" required></label>
 <label><span><input type="checkbox" name="alert" value="yes" {% if plan[2] %}checked{% endif %}> 发送备份失败通知</span></label>
 <button>保存计划</button>{% if plan[3] %}<p class="meta">下次备份 {{plan[3]}}</p>{% endif %}</form>
 <form method="post" action="/backups/import" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="project" value="{{project}}">{% if in_project_detail %}<input type="hidden" name="return_to" value="project">{% endif %}
-<label>导入本项目备份包<input type="file" name="bundle" accept=".tar" required></label><button>导入备份</button></form>
+{% if in_project_detail %}<h3>导入备份</h3>{% endif %}<label>导入本项目备份包<input type="file" name="bundle" accept=".tar" required></label><button>导入备份</button></form>
 <form method="post" action="/backups/create"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="project" value="{{project}}">{% if in_project_detail %}<input type="hidden" name="return_to" value="project">{% endif %}<button>立即备份</button></form>
 {% if snapshots %}<ul>{% for key,date,kind in snapshots %}<li>{{date}} · {{kind}} <a href="{{url_for('download_backup',project=project,snapshot=key)}}">下载备份</a></li>{% endfor %}</ul><form method="post" action="/backups/restore" {% if in_project_detail %}data-compose-confirm="确认用选定的备份覆盖当前项目数据？"{% endif %}><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="project" value="{{project}}">{% if in_project_detail %}<input type="hidden" name="return_to" value="project">{% endif %}
-<label>恢复点<select name="snapshot">{% for key,date,kind in snapshots %}<option value="{{key}}">{{date}} · {{kind}}</option>{% endfor %}</select></label>
+{% if in_project_detail %}<h3>恢复数据</h3>{% endif %}<label>恢复点<select name="snapshot">{% for key,date,kind in snapshots %}<option value="{{key}}">{{date}} · {{kind}}</option>{% endfor %}</select></label>
 <label><span><input type="checkbox" name="confirm" value="yes" required> 确认用选定备份覆盖项目数据</span></label>
 <button class="danger">恢复数据</button></form>{% endif %}

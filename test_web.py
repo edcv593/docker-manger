@@ -158,9 +158,18 @@ class WebFlow(unittest.TestCase):
             container.stats.return_value = {
                 "cpu_stats": {"cpu_usage": {"total_usage": 200}, "system_cpu_usage": 1000, "online_cpus": 4},
                 "memory_stats": {"usage": 2048, "limit": 4096, "stats": {"inactive_file": 512}},
+                "networks": {"eth0": {"rx_bytes": 900, "tx_bytes": 120}, "eth1": {"rx_bytes": 100, "tx_bytes": 80}},
+                "blkio_stats": {"io_service_bytes_recursive": [
+                    {"op": "Read", "value": 1024}, {"op": "Write", "value": 512},
+                    {"op": "read", "value": 512}, {"op": "Total", "value": 4096},
+                ]},
             }
             root = "/workbench/project/resource-demo/containers/test"
-            self.assertEqual(client.get(root+"/stats", headers=auth).json["memory"], 1536)
+            sample = client.get(root+"/stats", headers=auth).json
+            self.assertEqual(sample["memory"], 1536)
+            self.assertEqual((sample["rx"], sample["tx"], sample["read"], sample["write"]), (1000, 200, 1536, 512))
+            container.stats.return_value.pop("blkio_stats")
+            self.assertIsNone(client.get(root+"/stats", headers=auth).json["read"])
             self.assertEqual(client.get(root.replace("resource-demo", "other")+"/stats", headers=auth).status_code,404)
             client.get("/", headers=auth)
             with client.session_transaction() as session:
