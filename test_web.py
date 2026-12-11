@@ -62,6 +62,29 @@ class WebFlow(unittest.TestCase):
             self.assertIn('href="https://routing.example.test"', page)
             self.assertNotIn('href="http://localhost:18088"', page)
 
+    def test_container_controls_require_session_and_guard_panel(self):
+        center.worker_started = True
+        client = center.app.test_client()
+        auth = {"Authorization": "Basic YWRtaW46dGVzdC1vbmx5"}
+        with patch("app.docker.from_env") as engine:
+            engine.return_value.containers.list.return_value = []
+            target = engine.return_value.containers.get.return_value
+            target.short_id = "other"
+            client.get("/", headers=auth)
+            with client.session_transaction() as session:
+                fields = {"name": "demo", "csrf": session["csrf"]}
+            self.assertEqual(client.post("/containers/stop", headers=auth, data={"name":"demo"}).status_code, 403)
+            self.assertEqual(client.post("/containers/restart", headers=auth, data=fields).status_code, 302)
+            target.restart.assert_called_once_with(timeout=15)
+            target.short_id = center.socket.gethostname()
+            self.assertEqual(client.post("/containers/stop", headers=auth, data=fields).status_code, 409)
+            target.stop.assert_not_called()
+            target.logs.return_value = (chunk for chunk in [b"<script>log</script>"])
+            response = client.get("/containers/logs/demo", headers=auth)
+            self.assertEqual(response.content_type, "text/plain; charset=utf-8")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(response.data, b"<script>log</script>")
+
     def test_fn_import(self):
         path = center.fn_sources / "demo"
         (path / "app/docker").mkdir(parents=True,exist_ok=True)
