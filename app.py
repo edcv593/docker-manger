@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import sqlite3
+import socket
 import yaml
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -205,6 +206,59 @@ def home():
             "url": next((item["url"] for item in services if item["state"] == "running" and item["url"]), ""),
         })
     return render_template("index.html", installed=installed, container_ids=container_ids, panel_revision=panel_revision, bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
+
+
+@app.post("/containers/<action>")
+def container_action(action):
+    if action not in {"start", "stop", "restart"}:
+        abort(404)
+    with operations:
+        client = docker.from_env()
+        try:
+            container = client.containers.get(request.form.get("name", ""))
+            if container.short_id == socket.gethostname():
+                abort(409, "请在宿主机上管理 Docker Manger 本身。")
+            if action == "start":
+                container.start()
+            elif action == "stop":
+                container.stop(timeout=15)
+            else:
+                container.restart(timeout=15)
+        except docker.errors.NotFound:
+            abort(409, "容器已不存在，请刷新工作台。")
+        except docker.errors.DockerException:
+            abort(409, "Docker 未能完成此操作，请查看容器状态与日志。")
+        finally:
+            client.close()
+    flash({"start": "启动请求已完成", "stop": "停止请求已完成", "restart": "重启请求已完成"}[action], "success")
+    return redirect("/#workbench")
+
+
+@app.get("/containers/logs/<name>")
+def container_logs(name):
+    client = docker.from_env()
+    try:
+        container = client.containers.get(name)
+        stream = container.logs(tail=150, stream=True, follow=False, timestamps=True)
+        output = bytearray()
+        try:
+            for chunk in stream:
+                output.extend(chunk[:131072 - len(output)])
+                if len(output) >= 131072:
+                    break
+        finally:
+            stream.close()
+    except docker.errors.NotFound:
+        abort(404)
+    except docker.errors.DockerException:
+        abort(409, "当前日志驱动未提供可读取的日志。")
+    finally:
+        client.close()
+    return bytes(output).decode("utf-8", errors="replace"), 200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    }
 
 
 @app.post("/links")

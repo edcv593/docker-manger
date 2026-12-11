@@ -3,6 +3,8 @@
 const labels = { installed: "已安装", store: "应用商店", workbench: "工作台" };
 const PAGE_SIZE = 24;
 const confirmations = {
+  "/containers/stop": ["确认停止容器", "停止后，这个容器提供的服务会中断。"],
+  "/containers/restart": ["确认重启容器", "重启期间，这个容器提供的服务会短暂中断。"],
   "/projects/upgrade": ["确认更新项目", "更新会重新创建需要变更的服务，期间访问可能短暂中断。"],
   "/projects/rollback": ["确认回滚镜像", "项目将使用上一个恢复点的镜像和配置。此操作不恢复数据库或数据卷。"],
   "/updates/upgrade": ["确认更新容器", "更新会重新创建容器，期间访问可能短暂中断。"],
@@ -22,6 +24,7 @@ const pendingLabels = {
 };
 
 let storePage = 1;
+let workbenchFilter = "all";
 let busy = false;
 
 function byId(id) {
@@ -89,9 +92,15 @@ function render() {
         tab.setAttribute("aria-pressed", String(tab.dataset.categoryChoice === category));
       }
     }
+    if (view === "workbench") {
+      for (const button of section.querySelectorAll("[data-workbench-filter]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.workbenchFilter === workbenchFilter));
+      }
+    }
     const cards = [...section.querySelectorAll(".card")];
     const matches = cards.filter(card => {
       if (!card.textContent.toLocaleLowerCase().includes(search)) return false;
+      if (view === "workbench" && workbenchFilter === "attention" && card.dataset.attention !== "True") return false;
       return view !== "store" || (
         (!category || JSON.parse(card.dataset.category).includes(category))
       );
@@ -234,6 +243,10 @@ document.addEventListener("click", event => {
   if (button.hasAttribute("data-category-choice")) {
     byId("category").value = button.dataset.categoryChoice;
     storePage = 1;
+    render();
+  }
+  if (button.dataset.workbenchFilter) {
+    workbenchFilter = button.dataset.workbenchFilter;
     render();
   }
   if (button.dataset.page) {

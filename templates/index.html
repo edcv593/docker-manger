@@ -120,12 +120,18 @@
 </div>
 </section>
 <section id="workbench" hidden><div class="installed-heading"><h1>容器工作台</h1><span class="meta" id="workbench-count" aria-live="polite"></span></div>
+<div class="workbench-filter" aria-label="项目筛选">
+  <button type="button" data-workbench-filter="all">全部项目</button>
+  <button type="button" data-workbench-filter="attention">有更新或未运行</button>
+</div>
 <div class="workbench">
+{% set update_names = checks|dictsort|selectattr('1.0','equalto','有更新')|map(attribute=0)|list %}
 {% for project, containers in inventory|default({})|dictsort %}
-<article class="card project workbench-project">
+{% set running = containers|selectattr('1','equalto','running')|list|length %}
+<article class="card project workbench-project" data-attention="{{running != containers|length or containers|map(attribute=0)|select('in', update_names)|list|length > 0}}">
   <div class="workbench-row">
     <div class="workbench-name"><h2>{{project}}</h2><span class="meta">{{containers|length}} 个容器</span></div>
-    {% set running = containers|selectattr('1','equalto','running')|list|length %}
+
     <span class="chip {{'on' if running == containers|length}}">{{running}} / {{containers|length}} 运行中</span>
     <div class="workbench-actions">
 {% if project in stack_controls|default({}) %}
@@ -177,7 +183,13 @@
 </div><p class="empty" hidden>没有匹配的容器项目</p></section>
   {% for n,state,l,w,url in rows %}
   {% set title = n %}
-<dialog id="manage-{{loop.index}}" data-container="{{n}}"><div class="top"><h2>{{title}}</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{n}}</p><form action="/links" method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>内网地址<input type="url" name="lan" value="{{l}}"></label><label>外网地址<input type="url" name="wan" value="{{w}}"></label><button class="primary">保存地址</button></form><form method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>镜像更新策略<select name="mode">{% for k,label in [('manual','手动'),('locked','锁定'),('auto','自动（受管单服务）')] %}<option value="{{k}}" {% if policies.get(n,'manual')==k %}selected{% endif %}>{{label}}</option>{% endfor %}</select></label><p class="meta">{{checks.get(n,['',''])[1]}}</p><div class="actions"><button formaction="/updates/policy">保存策略</button><button formaction="/updates/check">检查更新</button><button formaction="/updates/upgrade">立即更新</button></div></form></dialog>{% endfor %}
+<dialog id="manage-{{loop.index}}" data-container="{{n}}"><div class="top"><h2>{{title}}</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{n}} · {{'运行中' if state == 'running' else state}}</p>
+<form method="post" class="actions">{{csrf()}}<input type="hidden" name="name" value="{{n}}">
+{% if state == 'running' %}
+<button formaction="/containers/restart">重启</button><button formaction="/containers/stop">停止</button>
+{% elif state in ('created','exited') %}<button formaction="/containers/start">启动</button>{% endif %}
+<a class="btn" href="{{url_for('container_logs', name=n)}}" target="_blank" rel="noopener noreferrer">查看日志 ↗</a>
+</form><form action="/links" method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>内网地址<input type="url" name="lan" value="{{l}}"></label><label>外网地址<input type="url" name="wan" value="{{w}}"></label><button class="primary">保存地址</button></form><form method="post">{{csrf()}}<input type="hidden" name="name" value="{{n}}"><label>镜像更新策略<select name="mode">{% for k,label in [('manual','手动'),('locked','锁定'),('auto','自动（受管单服务）')] %}<option value="{{k}}" {% if policies.get(n,'manual')==k %}selected{% endif %}>{{label}}</option>{% endfor %}</select></label><p class="meta">{{checks.get(n,['',''])[1]}}</p><div class="actions"><button formaction="/updates/policy">保存策略</button><button formaction="/updates/check">检查更新</button><button formaction="/updates/upgrade">立即更新</button></div></form></dialog>{% endfor %}
 </main></div>
 <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-text"><form method="dialog"><h2 id="confirm-title">确认操作</h2><p id="confirm-text"></p><div class="actions"><button value="cancel" autofocus>取消</button><button id="confirm-apply" class="danger" value="proceed">继续</button></div></form></dialog>
 <script defer src="{{url_for('static',filename='panel.js', v=panel_revision)}}"></script></body></html>

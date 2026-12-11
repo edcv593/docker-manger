@@ -245,3 +245,6 @@ dialog a:not(.btn) { text-decoration: underline; color: var(--accent); }
   .store-layout { grid-template-columns:minmax(0,1fr); gap:12px; }
   .store-categories { display:flex; overflow-x:auto; position:static; }
 }
+
+.workbench-filter { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 12px; }
+.workbench-filter button[aria-pressed="true"] { background:#eaf0ff; color:var(--accent); border-color:#cbd7fc; }
