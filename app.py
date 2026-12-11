@@ -11,10 +11,12 @@ import socket
 import tempfile
 import yaml
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 from werkzeug.exceptions import HTTPException
 
 import docker
+from itsdangerous import BadData, URLSafeTimedSerializer
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from online_store import catalog_category, catalog_index, catalog_metadata, configured_spec, configured_stack, fetch_template, fnos_catalog
 
@@ -796,7 +798,7 @@ import threading
 import time
 from urllib.request import Request, urlopen
 from sources import portable_sources
-from updates import check, check_error, cli
+from updates import check, check_error, cli, version_tags
 from project_updates import image_spec, pin_snapshot, service_containers
 from project_backups import apply_snapshot, backup_targets, export_bundle, quiesce, stage_bundle, validated_snapshot, verify_database, write_snapshot
 
@@ -820,6 +822,7 @@ def status_db():
     CREATE TABLE IF NOT EXISTS backup_settings(project TEXT PRIMARY KEY, db_container TEXT, db_name TEXT, auto INTEGER, state TEXT);
     CREATE TABLE IF NOT EXISTS backup_plans(project TEXT PRIMARY KEY, hours INTEGER NOT NULL, keep_count INTEGER NOT NULL, alert INTEGER NOT NULL, next_run INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS backups(project TEXT, key TEXT, created INTEGER, kind TEXT, PRIMARY KEY(project,key));
+    CREATE TABLE IF NOT EXISTS stack_image_selection(project TEXT PRIMARY KEY, services TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS project_image_checks(project TEXT NOT NULL, service TEXT NOT NULL, reference TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL, checked_at INTEGER NOT NULL, PRIMARY KEY(project,service));
     CREATE TABLE IF NOT EXISTS stack_updates(project TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual', state TEXT NOT NULL DEFAULT '未检查', rollback_spec TEXT, rollback_source TEXT, notified TEXT, notification TEXT);
     CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
@@ -833,7 +836,7 @@ def managed_project(conn, container):
     return conn.execute("SELECT project,port,spec FROM managed WHERE project=?", (project,)).fetchone()
 
 
-def deploy(project, port, spec, pull, offline=False, remove_orphans=False):
+def deploy(project, port, spec, pull, offline=False, remove_orphans=False, selected=(), expected=None):
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "compose.yaml"
@@ -841,12 +844,26 @@ def deploy(project, port, spec, pull, offline=False, remove_orphans=False):
         args = ["compose", "-p", project, "-f", str(file)]
         cli(args + ["config", "--quiet"], port=port, timeout=30)
         if pull:
-            cli(args + ["pull"], port=port, timeout=300)
+            cli(args + ["pull", *selected], port=port, timeout=300)
+        if expected:
+            client = docker.from_env()
+            try:
+                services = yaml.safe_load(spec)["services"]
+                for service, digest in expected.items():
+                    reference = services[service]["image"]
+                    image = client.images.get(reference)
+                    current, resolved = check(SimpleNamespace(image=image), reference)
+                    if current != "已是当前版本" or resolved != digest:
+                        raise RuntimeError("拉取的镜像与预览摘要不一致")
+            finally:
+                client.close()
         up = args + ["up", "-d", "--wait", "--wait-timeout", "90"]
         if remove_orphans:
             up += ["--remove-orphans"]
-        if offline:
+        if offline or selected:
             up += ["--pull", "never"]
+        if selected:
+            up += ["--no-deps", *selected]
         cli(up, port=port, timeout=300)
 
 
@@ -945,7 +962,7 @@ def backup_root(project):
 
 
 def record_snapshot(conn, engine, project, root, mounts, db_container, database, kind):
-    key = write_snapshot(engine, root, mounts, db_container, database)
+    key = write_snapshot(engine, root, mounts, db_container, database, allow_empty=kind == "镜像更新前")
     conn.execute("INSERT INTO backups VALUES(?,?,?,?)", (project, key, int(time.time()), kind))
     conn.commit()
     return key
@@ -1232,13 +1249,16 @@ def inspect_project_images(conn, project, containers, services):
     return [(name, status, digest) for name, _, status, digest, _ in samples]
 
 
-def stack_action(conn, engine, project, action, fields=None):
+def stack_action(conn, engine, project, action, fields=None, plan=None):
     if action in {"upgrade", "scheduled", "rollback"} and compose_recovery_pending(conn, project):
         return "请先恢复未完成的 Compose 变更"
     managed = conn.execute("SELECT port,spec FROM managed WHERE project=?", (project,)).fetchone()
     if not managed or len(yaml.safe_load(managed[1])["services"]) < 2:
         return "项目不支持整组更新"
     port, source = managed
+    if plan and plan["base"] != sha256(source.encode()).hexdigest():
+        return "项目配置已变化，请先重新预览"
+    selected = tuple(plan["tags"]) if plan else ()
     conn.execute("INSERT OR IGNORE INTO stack_updates(project) VALUES(?)", (project,))
     mode, state, saved, saved_source, notified = conn.execute(
         "SELECT mode,state,rollback_spec,rollback_source,notified FROM stack_updates WHERE project=?",
@@ -1254,27 +1274,33 @@ def stack_action(conn, engine, project, action, fields=None):
         return "项目已锁定"
     if state in {"正在更新", "正在回滚", "恢复失败"} and action not in {"rollback", "policy"}:
         return "上次项目变更未确认完成，请先回滚"
-    if action == "rollback" and not saved:
-        return "没有可用的回滚点"
+    if action == "rollback":
+        if not saved:
+            return "没有可用的回滚点"
+        saved_selection = conn.execute("SELECT services FROM stack_image_selection WHERE project=?", (project,)).fetchone()
+        selected = tuple(json.loads(saved_selection[0])) if saved_selection else ()
     current = None
     containers = {}
     try:
         containers = service_containers(engine, project, source)
         if action != "rollback":
             tags = {name: fields.get("tag_" + name, "").strip() for name in containers} if fields and action == "upgrade" else {}
-            changed_tags = {name: tag for name, tag in tags.items() if tag}
+            changed_tags = plan["tags"] if plan else {name: tag for name, tag in tags.items() if tag}
             try:
                 target = image_spec(source, changed_tags)
             except (KeyError, ValueError):
                 return "镜像标签无效，请检查输入。"
             services = yaml.safe_load(target)["services"]
-            results = inspect_project_images(conn, project, containers, services)
+            checking = {name: containers[name] for name in selected} if selected else containers
+            results = inspect_project_images(conn, project, checking, services)
             changes = [(name, digest) for name, status, digest in results if status == "有更新"]
             failures = sum(status == "检查失败" for _, status, _ in results)
             if failures:
                 state = f"{failures} 个服务检查失败，已找到 {len(changes)} 项更新"
                 conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (state, project))
                 return state
+            if plan and {name:digest for name, _, digest in results} != plan["digests"]:
+                return "标签内容已变化，请先重新预览"
             if not changes and not changed_tags:
                 if all(status == "固定摘要" for _, status, _ in results):
                     state = "项目使用固定摘要"
@@ -1290,7 +1316,10 @@ def stack_action(conn, engine, project, action, fields=None):
                 return "检测到项目更新"
         if action != "rollback":
             try:
-                backup_before_update(conn, managed=(project, port, source), engine=engine)
+                if plan:
+                    make_backup(conn, engine, (project, port, source), "镜像更新前")
+                else:
+                    backup_before_update(conn, managed=(project, port, source), engine=engine)
             except Exception:
                 message = "更新前备份失败，更新已取消"
                 conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (message, project))
@@ -1305,16 +1334,20 @@ def stack_action(conn, engine, project, action, fields=None):
     if not rolling_back:
         conn.execute("UPDATE stack_updates SET rollback_spec=?,rollback_source=?,state=? WHERE project=?",
                      (current, source, "正在更新", project))
+        conn.execute("INSERT OR REPLACE INTO stack_image_selection VALUES(?,?)", (project, json.dumps(selected)))
     else:
         conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("正在回滚", project))
     conn.commit()
     try:
-        deploy(project, port, saved if rolling_back else target, pull=not rolling_back, offline=rolling_back)
+        deploy(project, port, saved if rolling_back else target, pull=not rolling_back, offline=rolling_back,
+               **({"selected":selected} if selected else {}),
+               **({"expected":plan["digests"]} if plan else {}))
     except Exception:
         try:
             if current is None:
                 raise RuntimeError("没有可恢复的完整运行镜像")
-            deploy(project, port, current, pull=False, offline=True)
+            deploy(project, port, current, pull=False, offline=True,
+                   **({"selected":selected} if selected else {}))
             failure = "回滚失败，已恢复原运行镜像" if rolling_back else "更新失败，已自动恢复原运行镜像"
             conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (failure, project))
         except Exception:
@@ -1336,6 +1369,99 @@ def stack_action(conn, engine, project, action, fields=None):
     conn.commit()
     stack_notice(conn, project, completed, completed)
     return completed
+
+
+@app.get("/projects/<project>/image-tags")
+def project_image_tags(project):
+    with status_db() as conn:
+        managed = conn.execute("SELECT spec FROM managed WHERE project=?", (project,)).fetchone()
+    if not managed:
+        abort(404)
+    spec = managed[0]
+    services = yaml.safe_load(spec)["services"]
+    engine = docker.from_env()
+    try:
+        containers = service_containers(engine, project, spec)
+        def list_service(name):
+            try:
+                tags, note = version_tags(services[name]["image"], containers[name].image.attrs)
+                return name, {"tags":tags, "note":note}
+            except Exception as error:
+                return name, {"tags":[], "note":check_error(error)}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = dict(pool.map(list_service, containers))
+        return jsonify(results)
+    except ValueError as error:
+        abort(409, str(error))
+    finally:
+        engine.close()
+
+
+def preview_serializer():
+    return URLSafeTimedSerializer(app.secret_key, salt="project-image-preview")
+
+
+@app.post("/projects/<project>/image-preview")
+def project_image_preview(project):
+    with status_db() as conn:
+        row = conn.execute("SELECT spec FROM managed WHERE project=?", (project,)).fetchone()
+    if not row:
+        abort(404)
+    source = row[0]
+    services = yaml.safe_load(source)["services"]
+    tags = {name: request.form.get("tag_"+name, "").strip() for name in services}
+    tags = {name: tag for name, tag in tags.items() if tag}
+    if not tags:
+        abort(400, "请至少选择一个服务的目标镜像标签。")
+    try:
+        target = yaml.safe_load(image_spec(source, tags))["services"]
+    except (KeyError, ValueError):
+        abort(400, "镜像标签无效，请检查输入。")
+    tags = {name: tag for name, tag in tags.items() if target[name]["image"] != services[name]["image"]}
+    if not tags:
+        abort(400, "所选标签和运行配置一致，请选择其他标签。")
+
+    engine = docker.from_env()
+    try:
+        containers = service_containers(engine, project, source)
+        def inspect(name):
+            ref = target[name]["image"]
+            try:
+                _, digest = check(containers[name], ref)
+            except Exception as error:
+                return {"name":name, "current":services[name]["image"], "target":ref, "error":check_error(error)}
+            return {"name":name, "current":services[name]["image"], "target":ref, "digest":digest}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(inspect, tags))
+    except ValueError as error:
+        abort(409, str(error))
+    finally:
+        engine.close()
+    plan = None
+    if all(item.get("digest") for item in results):
+        plan = preview_serializer().dumps({
+            "project":project, "base":sha256(source.encode()).hexdigest(), "tags":tags,
+            "digests":{item["name"]:item["digest"] for item in results}, "csrf":session["csrf"],
+        })
+    return jsonify(services=results, plan=plan)
+
+
+@app.post("/projects/<project>/image-apply")
+def project_image_apply(project):
+    try:
+        plan = preview_serializer().loads(request.form.get("image_plan", ""), max_age=900)
+    except BadData:
+        abort(409, "更新预览已过期，请重新预览。")
+    if plan["project"] != project or not hmac.compare_digest(plan["csrf"], session["csrf"]):
+        abort(409, "更新预览已失效，请重新预览。")
+    engine = docker.from_env()
+    try:
+        with operations, status_db() as conn:
+            message = stack_action(conn, engine, project, "upgrade", plan=plan)
+        flash(message, feedback_tone(message))
+    finally:
+        engine.close()
+    return redirect(url_for("project_detail", project=project, tab="updates"))
 
 
 @app.post("/projects/<action>")
