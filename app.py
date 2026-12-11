@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import socket
+import shutil
 import tempfile
 import yaml
 from pathlib import Path
@@ -18,6 +19,7 @@ from werkzeug.exceptions import HTTPException
 import docker
 from itsdangerous import BadData, URLSafeTimedSerializer
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
+from registries import parse_registry_host
 from online_store import catalog_category, catalog_index, catalog_metadata, configured_spec, configured_stack, fetch_template, fnos_catalog
 
 app = Flask(__name__)
@@ -31,6 +33,9 @@ app.add_template_filter(catalog_category, "catalog_type")
 app.add_template_filter(lambda stamp: time.strftime("%m-%d %H:%M", time.gmtime(stamp + 28800)), "check_time")
 data = Path(os.getenv("DATA_DIR", "/data"))
 data.mkdir(exist_ok=True)
+registry_config = data / "registry-auth"
+if registry_config.is_dir():
+    os.environ.setdefault("DOCKER_CONFIG", str(registry_config))
 app.secret_key = os.urandom(32)
 app.config["SESSION_COOKIE_SAMESITE"] = "Strict"
 password = os.environ["ADMIN_PASSWORD"]
@@ -822,6 +827,7 @@ def status_db():
     CREATE TABLE IF NOT EXISTS backup_settings(project TEXT PRIMARY KEY, db_container TEXT, db_name TEXT, auto INTEGER, state TEXT);
     CREATE TABLE IF NOT EXISTS backup_plans(project TEXT PRIMARY KEY, hours INTEGER NOT NULL, keep_count INTEGER NOT NULL, alert INTEGER NOT NULL, next_run INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS backups(project TEXT, key TEXT, created INTEGER, kind TEXT, PRIMARY KEY(project,key));
+    CREATE TABLE IF NOT EXISTS registry_settings(host TEXT PRIMARY KEY, token_host TEXT NOT NULL, has_login INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS stack_image_selection(project TEXT PRIMARY KEY, services TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS project_image_checks(project TEXT NOT NULL, service TEXT NOT NULL, reference TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL, checked_at INTEGER NOT NULL, PRIMARY KEY(project,service));
     CREATE TABLE IF NOT EXISTS stack_updates(project TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual', state TEXT NOT NULL DEFAULT '未检查', rollback_spec TEXT, rollback_source TEXT, notified TEXT, notification TEXT);
@@ -1371,10 +1377,69 @@ def stack_action(conn, engine, project, action, fields=None, plan=None):
     return completed
 
 
+def docker_registry_config():
+    configured = os.getenv("DOCKER_CONFIG")
+    if configured:
+        return Path(configured)
+    registry_config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    original = Path.home() / ".docker" / "config.json"
+    if original.is_file() and not (registry_config / "config.json").exists():
+        shutil.copyfile(original, registry_config / "config.json")
+        (registry_config / "config.json").chmod(0o600)
+    os.environ["DOCKER_CONFIG"] = str(registry_config)
+    return registry_config
+
+
+@app.route("/registries", methods=["GET", "POST"])
+def registry_settings():
+    if request.method == "POST":
+        try:
+            host = parse_registry_host(request.form.get("host", ""))
+            token_value = request.form.get("token_host", "")
+            token_host = parse_registry_host(token_value) if token_value.strip() else ""
+            username = request.form.get("username", "").strip()
+            secret = request.form.get("secret", "")
+            if bool(username) != bool(secret) or len(username) > 200 or len(secret) > 8192 or (
+                any(char in username for char in ":\r\n") or any(char in secret for char in "\r\n")
+            ):
+                raise ValueError("请同时填写有效的用户名和密码或访问令牌。")
+
+            with operations, status_db() as conn:
+                if request.form.get("action") == "remove":
+                    existing = conn.execute("SELECT has_login FROM registry_settings WHERE host=?", (host,)).fetchone()
+                    if existing and existing[0]:
+                        cli(["logout", host], timeout=15)
+                    conn.execute("DELETE FROM registry_settings WHERE host=?", (host,))
+                    flash("仓库配置已移除。", "success")
+                else:
+                    if username:
+                        config = docker_registry_config()
+                        cli(["login", "--username", username, "--password-stdin", host],
+                            timeout=20, secret_input=secret+"\n")
+                        config_file = config / "config.json"
+                        if config == registry_config and config_file.exists():
+                            config_file.chmod(0o600)
+                    conn.execute("""
+                        INSERT INTO registry_settings VALUES(?,?,?)
+                        ON CONFLICT(host) DO UPDATE SET token_host=excluded.token_host,
+                           has_login=MAX(registry_settings.has_login,excluded.has_login)
+                    """, (host, token_host, int(bool(username))))
+                    flash("仓库设置已保存。", "success")
+        except ValueError as error:
+            flash(str(error), "error")
+        except Exception as error:
+            flash("仓库登录或保存失败。" + check_error(error) + "。", "error")
+        return redirect(url_for("registry_settings"))
+    with status_db() as conn:
+        registries = conn.execute("SELECT host,token_host,has_login FROM registry_settings ORDER BY host").fetchall()
+    return render_template("registries.html", registries=registries, panel_revision=panel_revision), 200, {"Cache-Control":"no-store"}
+
+
 @app.get("/projects/<project>/image-tags")
 def project_image_tags(project):
     with status_db() as conn:
         managed = conn.execute("SELECT spec FROM managed WHERE project=?", (project,)).fetchone()
+        registries = dict(conn.execute("SELECT host,token_host FROM registry_settings"))
     if not managed:
         abort(404)
     spec = managed[0]
@@ -1384,8 +1449,10 @@ def project_image_tags(project):
         containers = service_containers(engine, project, spec)
         def list_service(name):
             try:
-                tags, note = version_tags(services[name]["image"], containers[name].image.attrs)
+                tags, note = version_tags(services[name]["image"], containers[name].image.attrs, registries)
                 return name, {"tags":tags, "note":note}
+            except ValueError as error:
+                return name, {"tags":[], "note":str(error)}
             except Exception as error:
                 return name, {"tags":[], "note":check_error(error)}
         with ThreadPoolExecutor(max_workers=4) as pool:
