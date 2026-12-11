@@ -40,12 +40,17 @@ def config_digest(manifest, image):
     return matches.pop()
 
 
+def remote_config_digest(reference, platform):
+    manifest = json.loads(cli(["manifest", "inspect", "--verbose", reference], timeout=20))
+    return config_digest(manifest, platform)
+
+
 def check(container, reference=None):
     ref = reference or container.attrs["Config"]["Image"]
     if ref.startswith("sha256:") or "@" in ref:
         return "固定摘要", ""
     image = container.image
-    remote = config_digest(json.loads(cli(["manifest", "inspect", "--verbose", ref], timeout=20)), image.attrs)
+    remote = remote_config_digest(ref, image.attrs)
     local = image.id
     descriptor = image.attrs.get("Descriptor") or {}
     if descriptor.get("digest") == local and descriptor.get("mediaType") in {

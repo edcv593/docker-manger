@@ -348,7 +348,7 @@ volumes:
             calls.append(kwargs)
             if not kwargs.get("offline"):
                 raise RuntimeError("upgrade failed")
-        with patch("app.docker.from_env") as engine, patch("app.service_containers", return_value=containers), patch("app.check", return_value=("有更新","sha256:previewed")), patch("app.pin_snapshot", return_value=source), patch("app.deploy", side_effect=deploy), patch("app.make_backup", side_effect=lambda *args: calls.append("backup")):
+        with patch("app.docker.from_env") as engine, patch("app.service_containers", return_value=containers), patch("app.remote_config_digest", return_value="sha256:previewed"), patch("app.pin_snapshot", return_value=source), patch("app.deploy", side_effect=deploy), patch("app.make_backup", side_effect=lambda *args: calls.append("backup")):
             engine.return_value.containers.list.return_value = []
             client.get("/", headers=auth)
             with client.session_transaction() as session:

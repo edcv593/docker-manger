@@ -803,7 +803,7 @@ import threading
 import time
 from urllib.request import Request, urlopen
 from sources import portable_sources
-from updates import check, check_error, cli, version_tags
+from updates import check, check_error, cli, remote_config_digest, version_tags
 from project_updates import image_spec, pin_snapshot, service_containers
 from project_backups import apply_snapshot, backup_targets, export_bundle, quiesce, stage_bundle, validated_snapshot, verify_database, write_snapshot
 
@@ -1229,10 +1229,13 @@ def compose_recovery_pending(conn, project):
                         (project,)).fetchone() is not None
 
 
-def inspect_project_images(conn, project, containers, services):
+def inspect_project_images(conn, project, containers, services, targets_only=False):
     def inspect(name):
         reference = services[name]["image"]
         try:
+            if targets_only:
+                digest = remote_config_digest(reference, containers[name].image.attrs)
+                return name, reference, "目标已验证", digest, ""
             status, digest = check(containers[name], reference)
             return name, reference, status, digest, ""
         except Exception as error:
@@ -1298,7 +1301,7 @@ def stack_action(conn, engine, project, action, fields=None, plan=None):
                 return "镜像标签无效，请检查输入。"
             services = yaml.safe_load(target)["services"]
             checking = {name: containers[name] for name in selected} if selected else containers
-            results = inspect_project_images(conn, project, checking, services)
+            results = inspect_project_images(conn, project, checking, services, targets_only=bool(plan))
             changes = [(name, digest) for name, status, digest in results if status == "有更新"]
             failures = sum(status == "检查失败" for _, status, _ in results)
             if failures:
@@ -1494,7 +1497,7 @@ def project_image_preview(project):
         def inspect(name):
             ref = target[name]["image"]
             try:
-                _, digest = check(containers[name], ref)
+                digest = remote_config_digest(ref, containers[name].image.attrs)
             except Exception as error:
                 return {"name":name, "current":services[name]["image"], "target":ref, "error":check_error(error)}
             return {"name":name, "current":services[name]["image"], "target":ref, "digest":digest}
