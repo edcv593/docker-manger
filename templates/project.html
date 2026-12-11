@@ -24,13 +24,35 @@
   <section class="detail-panel project-tab-panel" id="panel-containers" role="tabpanel" aria-labelledby="tab-containers" {% if tab != 'containers' %}hidden{% endif %}>
       <h2>容器</h2>
       {% for item in containers %}
-      <div class="detail-container">
-        <strong>{{item.service}}</strong>
-        <span class="chip {{'on' if item.status == 'running'}}">{{'运行中' if item.status == 'running' else item.status}}</span>
-        <div class="meta">{{item.name}}</div>
+      <article class="detail-container container-control-card">
+        <div class="container-control-head">
+          <div><strong>{{item.service}}</strong><div class="meta">{{item.name}}</div></div>
+          <span class="chip {{'on' if item.status == 'running'}}">{{ {'running':'运行中','created':'已创建','exited':'已停止','restarting':'重启中','paused':'已暂停'}.get(item.status,item.status) }}</span>
+        </div>
         <div><code>{{item.image}}</code></div>
         {% for port in item.ports %}<div class="meta">{{port}}</div>{% endfor %}
-      </div>
+        {% if item.status == 'running' %}
+        <dl class="container-usage" data-stats-url="{{url_for('project_container_stats',project=project,name=item.name)}}">
+          <div><dt>CPU</dt><dd data-cpu>读取中</dd></div>
+          <div><dt>内存</dt><dd data-memory>读取中</dd></div>
+        </dl>
+        {% endif %}
+        <div class="container-control-actions">
+          {% for action,label,confirm in [('start','启动',''),('stop','停止','确认停止这个容器？'),('restart','重启','确认重启这个容器？')] %}
+          {% if (item.status == 'running' and action != 'start') or (item.status in ('created','exited') and action == 'start') %}
+          <form method="post" action="{{url_for('container_action',action=action)}}" data-compose-confirm="{{confirm}}">
+            <input type="hidden" name="csrf" value="{{session.csrf}}">
+            <input type="hidden" name="return_project" value="{{project}}">
+            <input type="hidden" name="name" value="{{item.name}}">
+            <button class="{{'danger' if action == 'stop' else ''}}">{{label}}</button>
+          </form>
+          {% endif %}
+          {% endfor %}
+          {% if item.status == 'running' %}
+          <button type="button" data-terminal-url="{{url_for('open_project_terminal',project=project,name=item.name)}}" data-terminal-name="{{item.service}}">打开终端</button>
+          {% endif %}
+        </div>
+      </article>
       {% else %}<p class="meta">当前没有容器。</p>{% endfor %}
     </section>
     <section class="detail-panel project-tab-panel" id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" {% if tab != 'logs' %}hidden{% endif %}>
@@ -108,6 +130,15 @@
     {% endif %}
     {% if not checkpoint and not image_rollback %}<p class="meta">暂无可用的回滚点。</p>{% endif %}
   </section>
+  <dialog id="container-terminal" aria-labelledby="terminal-title" data-csrf="{{session.csrf}}">
+    <div class="top"><h2 id="terminal-title">容器终端</h2><button id="terminal-close" type="button">关闭</button></div>
+    <p id="terminal-state" class="meta" role="status"></p>
+    <pre id="terminal-output" tabindex="0"></pre>
+    <form id="terminal-input-form">
+      <label for="terminal-input">命令</label>
+      <div class="actions"><input id="terminal-input" autocomplete="off" spellcheck="false" maxlength="1024"><button id="terminal-send" class="primary">发送</button><button id="terminal-interrupt" type="button">Ctrl+C</button></div>
+    </form>
+  </dialog>
 </main>
 </body>
 </html>
