@@ -17,7 +17,7 @@
     <h1>{{project}}</h1>
     <span class="meta">{{containers|length}} 个容器{% if managed %} · 面板管理{% endif %}</span>
   </div>
-  {% set tabs = [('containers','容器'), ('logs','实时日志'), ('compose','Compose 配置'), ('backups','备份'), ('rollback','回滚')] %}
+  {% set tabs = [('containers','容器'), ('logs','实时日志'), ('compose','Compose 配置'), ('updates','镜像更新'), ('backups','备份'), ('rollback','回滚')] %}
   <nav class="project-tabs" role="tablist" aria-label="项目详情">
     {% for key,label in tabs %}
     <a id="tab-{{key}}" role="tab" href="{{url_for('project_detail',project=project,tab=key)}}" data-project-tab="{{key}}" aria-controls="panel-{{key}}" aria-selected="{{'true' if tab == key else 'false'}}" tabindex="{{0 if tab == key else -1}}">{{label}}</a>
@@ -106,6 +106,20 @@
     </section>
     {% endif %}
     {% else %}<p class="meta">此项目由外部工具创建。Compose 配置请在原部署工具中管理。</p>{% endif %}
+  </section>
+  <section class="detail-panel project-tab-panel" id="panel-updates" role="tabpanel" aria-labelledby="tab-updates" {% if tab != 'updates' %}hidden{% endif %}>
+    <h2>镜像更新</h2>
+    {% if image_services|length > 1 %}
+      {% set in_project_detail = true %}
+      {% set settings = image_settings %}
+      {% set services = image_services %}
+      {% set update_results = image_results %}
+      {% include "_project_updates.html" %}
+      {% if image_rollback %}<p><a class="btn" href="{{url_for('project_detail',project=project,tab='rollback')}}">查看镜像回滚点</a></p>{% endif %}
+    {% else %}
+      <p class="meta">单容器的镜像检查和更新在工作台的容器管理中操作。</p>
+      <a class="btn" href="{{url_for('home',_anchor='workbench')}}">打开工作台</a>
+    {% endif %}
   </section>
   <section class="detail-panel project-tab-panel" id="panel-backups" role="tabpanel" aria-labelledby="tab-backups" {% if tab != 'backups' %}hidden{% endif %}>
     <h2>备份与数据恢复</h2>

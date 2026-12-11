@@ -163,14 +163,9 @@
 {% set settings, services = stack_controls[project] %}
 <button type="button" class="btn" data-open="project-update-{{project}}">更新与回滚</button>
 <dialog id="project-update-{{project}}"><div class="top"><h2>更新与回滚</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{project}}</p>
-<form method="post"><div class="actions">{{csrf()}}<input type="hidden" name="project" value="{{project}}">
-<select aria-label="项目更新策略" name="mode">{% for mode,label in [('manual','手动更新'),('auto','自动更新'),('locked','锁定')] %}<option value="{{mode}}" {% if settings[0]==mode %}selected{% endif %}>{{label}}</option>{% endfor %}</select>
-<button formaction="/projects/policy">保存策略</button><button formaction="/projects/check">检查更新</button>
-{% if settings[2] %}<button class="danger" formaction="/projects/rollback">回滚镜像</button>{% endif %}</div>
-<p class="meta">{{settings[1]}}{% if settings[3] %} · {{settings[3]}}{% endif %}</p>
-<details><summary>更新项目镜像</summary>
-{% for name,service in services.items() %}<label>{{name}} · {{service.image}}<input name="tag_{{name}}" placeholder="留空检查当前标签"></label>{% endfor %}
-<button class="primary" formaction="/projects/upgrade">确认更新</button></details></form></dialog>
+{% set update_results = image_checks.get(project, {}) %}
+{% include "_project_updates.html" %}
+</dialog>
 {% endif %}
 {% if project in backup_controls|default({}) %}
 {% set backup, snapshots = backup_controls[project] %}

@@ -116,7 +116,7 @@ for (const form of document.querySelectorAll("[data-compose-confirm]")) {
       event.preventDefault();
       return;
     }
-    const button = form.querySelector("button");
+    const button = event.submitter || form.querySelector("button");
     button.disabled = true;
     button.textContent = "处理中…";
     form.setAttribute("aria-busy", "true");

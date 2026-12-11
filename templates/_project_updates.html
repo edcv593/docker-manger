@@ -1,0 +1,42 @@
+{% macro action_fields() %}
+<input type="hidden" name="csrf" value="{{session.csrf}}">
+<input type="hidden" name="project" value="{{project}}">
+{% if in_project_detail %}<input type="hidden" name="return_to" value="project">{% endif %}
+{% endmacro %}
+<div class="image-update-summary">
+  <span class="chip">{{settings[1]}}</span>
+  {% if update_results %}{% set latest = update_results.values()|map(attribute=3)|max %}<span class="meta">最近检查 {{latest|check_time}}（UTC+8）</span>{% endif %}
+  {% if settings[3] %}<span class="meta">通知 {{settings[3]}}</span>{% endif %}
+</div>
+<div class="image-update-services">
+{% for name, service in services.items() %}
+  {% set result = update_results.get(name) %}
+  <div class="image-update-service">
+    <div><strong>{{name}}</strong><div><code>{{service.image}}</code></div>
+    {% if result and result[0] != service.image %}<div class="meta">上次查询 {{result[0]}}</div>{% endif %}
+    {% if result and result[2] %}<div class="meta">{{result[2]}}</div>{% endif %}</div>
+    <span class="chip {{'on' if result and result[1] == '已是当前版本' else 'project-update' if result and result[1] in ('有更新','检查失败')}}">{{result[1] if result else '待检查'}}</span>
+  </div>
+{% endfor %}
+</div>
+<form method="post" {% if in_project_detail %}data-compose-confirm=""{% endif %}>
+  {{action_fields()}}
+  <div class="actions">
+    <select aria-label="项目更新策略" name="mode">{% for mode,label in [('manual','手动更新'),('auto','自动更新'),('locked','锁定')] %}<option value="{{mode}}" {% if settings[0]==mode %}selected{% endif %}>{{label}}</option>{% endfor %}</select>
+    <button formaction="/projects/policy">保存策略</button>
+    <button formaction="/projects/check">检查更新</button>
+  </div>
+</form>
+{% if settings[0] != 'locked' %}
+<details class="image-update-editor"><summary>更新项目镜像</summary>
+  <form method="post" action="/projects/upgrade" {% if in_project_detail %}data-compose-confirm="确认应用项目镜像更新？需要变更的服务会短暂中断。"{% endif %}>
+    {{action_fields()}}
+    <p class="meta">留空检查当前标签。确认更新时会重新检查各服务镜像。</p>
+    {% for name,service in services.items() %}<label>{{name}} · {{service.image}}<input name="tag_{{name}}" placeholder="沿用当前标签"></label>{% endfor %}
+    <button class="primary" formaction="/projects/upgrade">确认更新</button>
+  </form>
+</details>
+{% endif %}
+{% if settings[2] and not in_project_detail %}
+<form method="post">{{action_fields()}}<button class="danger" formaction="/projects/rollback">回滚镜像</button></form>
+{% endif %}

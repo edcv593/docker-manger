@@ -308,6 +308,30 @@ volumes:
             deploy.side_effect = [RuntimeError("unhealthy"),None]
             self.assertIn("自动恢复",center.stack_action(conn,engine,project,"upgrade",{"tag_web":"2"}))
 
+    def test_stack_check_keeps_results_on_partial_registry_failure(self):
+        from unittest.mock import Mock
+
+        project = "partial-image-check"
+        spec = "services: {web: {image: 'web:1'}, api: {image: 'api:1'}}"
+        containers = {name: Mock() for name in ("web", "api")}
+        for name, container in containers.items():
+            container.name = name + "-partial"
+
+        def registry(container, reference):
+            if reference == "api:1":
+                raise RuntimeError("429 too many requests")
+            return "有更新", "sha256:next"
+
+        with center.status_db() as conn, patch("app.service_containers", return_value=containers), patch("app.check", side_effect=registry), patch("app.deploy") as deploy:
+            conn.execute("INSERT INTO managed VALUES(?,?,?)", (project, 19000, spec))
+            outcome = center.stack_action(conn, Mock(), project, "check", {"tag_api": "2"})
+            self.assertIn("1 个服务检查失败", outcome)
+            self.assertEqual(conn.execute(
+                "SELECT reference,state,detail FROM project_image_checks WHERE project=? AND service='api'", (project,)
+            ).fetchone(), ("api:1", "检查失败", "镜像仓库限制请求频率"))
+            self.assertEqual(conn.execute("SELECT state FROM checks WHERE name='web-partial'").fetchone(), ("有更新",))
+            deploy.assert_not_called()
+
     def test_snapshot_integrity_and_targets(self):
         import hashlib
         import json

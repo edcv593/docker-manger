@@ -409,3 +409,11 @@ dialog a:not(.btn) { text-decoration: underline; color: var(--accent); }
 .project-backup-tools form { background:#fafcfd; }
 .project-tab-panel textarea { background:#fbfcff; }
 @media (min-width:1050px) { .container-usage { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+
+.image-update-summary { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:8px 0; }
+.image-update-services { display:grid; gap:5px; margin:10px 0 14px; }
+.image-update-service { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:#f8fafc; }
+.image-update-service > div { min-width:0; overflow-wrap:anywhere; }
+.image-update-service > .chip { flex:none; }
+.image-update-editor { margin-top:12px; }
+.image-update-editor summary { color:#12615b; font-weight:650; cursor:pointer; }
