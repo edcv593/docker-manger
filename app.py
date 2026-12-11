@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import socket
+import tempfile
 import yaml
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -17,7 +18,7 @@ from online_store import catalog_category, catalog_index, catalog_metadata, conf
 app = Flask(__name__)
 panel_revision = sha256(b"".join(
     (Path(__file__).parent / "static" / name).read_bytes()
-    for name in ("panel.css", "panel.js")
+    for name in ("panel.css", "panel.js", "project.js")
 )).hexdigest()[:12]
 BACKUP_BUNDLE_LIMIT = int(os.getenv("BACKUP_UPLOAD_LIMIT_BYTES", str(1024**3)))
 app.config["MAX_CONTENT_LENGTH"] = BACKUP_BUNDLE_LIMIT + 1048576
@@ -206,6 +207,90 @@ def home():
             "url": next((item["url"] for item in services if item["state"] == "running" and item["url"]), ""),
         })
     return render_template("index.html", installed=installed, container_ids=container_ids, panel_revision=panel_revision, bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
+
+
+@app.route("/workbench/project/<project>", methods=["GET", "POST"])
+def project_detail(project):
+    with status_db() as conn:
+        managed = conn.execute("SELECT port,spec FROM managed WHERE project=?", (project,)).fetchone()
+        draft = conn.execute("SELECT spec,revision FROM compose_drafts WHERE project=?", (project,)).fetchone()
+    spec, revision = draft or (managed[1] if managed else "", 0)
+    error, status = "", 200
+
+    if request.method == "POST":
+        if not managed:
+            abort(404)
+        spec = request.form.get("compose", "")
+        submitted_revision = request.form.get("revision", "")
+        if submitted_revision != str(revision):
+            error, status = "这份草稿已有较新的保存。请复制当前编辑内容，再重新打开项目。", 409
+        elif len(spec.encode("utf-8")) > 131072:
+            error, status = "Compose 配置超过 128 KiB。", 400
+        else:
+            try:
+                document = yaml.safe_load(spec)
+                services = document.get("services") if isinstance(document, dict) else None
+                if not isinstance(services, dict) or not services:
+                    raise ValueError("Compose 配置需要至少一个服务。")
+                if "include" in document or any(isinstance(service, dict) and "extends" in service
+                                                for service in services.values()):
+                    raise ValueError("编辑器支持独立 Compose 配置，请先合并 include 或 extends 引用。")
+                with tempfile.TemporaryDirectory() as directory:
+                    file = Path(directory) / "compose.yaml"
+                    file.write_text(spec, encoding="utf-8")
+                    cli(["compose", "-p", project, "-f", str(file), "config", "--quiet", "--no-env-resolution"],
+                        port=managed[0], timeout=15)
+            except ValueError as exception:
+                error, status = str(exception), 400
+            except yaml.YAMLError as exception:
+                mark = getattr(exception, "problem_mark", None)
+                error = f"YAML 格式有误，请检查第 {mark.line + 1} 行。" if mark else "YAML 格式有误。"
+                status = 400
+            except (OSError, RuntimeError):
+                error, status = "Compose 校验失败，请检查服务字段、变量、网络和数据卷引用。", 400
+            else:
+                with status_db() as conn:
+                    result = conn.execute("""
+                        INSERT INTO compose_drafts VALUES(?,?,1)
+                        ON CONFLICT(project) DO UPDATE SET spec=excluded.spec, revision=compose_drafts.revision+1
+                        WHERE compose_drafts.revision=?
+                    """, (project, spec, revision))
+                    saved = result.rowcount == 1
+                if saved:
+                    flash("Compose 草稿已保存。", "success")
+                    return redirect(url_for("project_detail", project=project))
+                error, status = "这份草稿已有较新的保存。请复制当前编辑内容，再重新打开项目。", 409
+
+    client = docker.from_env()
+    try:
+        containers = client.containers.list(all=True, filters={"label": "com.docker.compose.project=" + project})
+        if not containers and not managed:
+            try:
+                candidate = client.containers.get(project)
+            except docker.errors.NotFound:
+                abort(404)
+            if candidate.name != project or candidate.labels.get("com.docker.compose.project"):
+                abort(404)
+            containers = [candidate]
+        details = []
+        for container in sorted(containers, key=lambda item: item.name):
+            ports = container.attrs.get("NetworkSettings", {}).get("Ports") or {}
+            details.append({
+                "name": container.name,
+                "service": container.labels.get("com.docker.compose.service") or container.name,
+                "status": container.status,
+                "image": container.attrs.get("Config", {}).get("Image", ""),
+                "ports": [
+                    f"{binding.get('HostIp', '')}:{binding['HostPort']} → {target}"
+                    for target, bindings in ports.items() for binding in bindings or []
+                    if binding.get("HostPort")
+                ],
+            })
+    finally:
+        client.close()
+    return render_template("project.html", project=project, containers=details, managed=managed,
+                           spec=spec, revision=request.form.get("revision", revision) if status == 409 else revision,
+                           error=error, locked=status == 409, panel_revision=panel_revision), status, {"Cache-Control": "no-store"}
 
 
 @app.post("/containers/<action>")
@@ -484,6 +569,7 @@ def status_db():
     conn = db()
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS managed(project TEXT PRIMARY KEY, port INTEGER, spec TEXT);
+    CREATE TABLE IF NOT EXISTS compose_drafts(project TEXT PRIMARY KEY, spec TEXT NOT NULL, revision INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS store_compatibility(source TEXT,path TEXT,reason TEXT,checked_at INTEGER,PRIMARY KEY(source,path));
     CREATE TABLE IF NOT EXISTS store_index(source TEXT, name TEXT, paths TEXT, PRIMARY KEY(source,name));
     CREATE TABLE IF NOT EXISTS store_metadata(source TEXT, name TEXT, meta TEXT, PRIMARY KEY(source,name));

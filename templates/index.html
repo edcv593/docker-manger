@@ -130,7 +130,7 @@
 {% set running = containers|selectattr('1','equalto','running')|list|length %}
 <article class="card project workbench-project" data-attention="{{running != containers|length or containers|map(attribute=0)|select('in', update_names)|list|length > 0}}">
   <div class="workbench-row">
-    <div class="workbench-name"><h2>{{project}}</h2><span class="meta">{{containers|length}} 个容器</span></div>
+    <div class="workbench-name"><h2><a class="project-detail-link" href="{{url_for('project_detail', project=project)}}">{{project}} ↗</a></h2><span class="meta">{{containers|length}} 个容器</span></div>
 
     <span class="chip {{'on' if running == containers|length}}">{{running}} / {{containers|length}} 运行中</span>
     <div class="workbench-actions">
