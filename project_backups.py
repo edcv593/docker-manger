@@ -136,7 +136,7 @@ def checksum(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def write_snapshot(engine, root, targets, db, name):
+def write_snapshot(engine, root, targets, db, name, allow_empty=False):
     import shutil
     key = uuid.uuid4().hex
     draft = root / (key + ".partial")
@@ -153,7 +153,7 @@ def write_snapshot(engine, root, targets, db, name):
             transfer(mysql_args(db, "dump", name), draft / filename, True)
             database = {"name": name, "container": db.name, "file": filename,
                         "sha256": checksum(draft / filename)}
-        if not records and not database:
+        if not records and not database and not allow_empty:
             raise ValueError("没有可备份的挂载或数据库")
         (draft / "manifest.json").write_text(json.dumps({"mounts": records, "database": database}), encoding="utf-8")
         draft.rename(root / key)
