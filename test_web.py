@@ -332,6 +332,39 @@ volumes:
             self.assertEqual(conn.execute("SELECT state FROM checks WHERE name='web-partial'").fetchone(), ("有更新",))
             deploy.assert_not_called()
 
+    def test_selected_image_preview_apply_and_failure_recovery(self):
+        from unittest.mock import Mock
+
+        project = "selected-image-upgrade"
+        source = "services: {api: {image: 'api:1.0'}, web: {image: 'web:1.0'}}"
+        containers = {name: Mock(name=name) for name in ("api", "web")}
+        client = center.app.test_client()
+        center.worker_started = True
+        auth = {"Authorization": "Basic YWRtaW46dGVzdC1vbmx5"}
+        with center.status_db() as conn:
+            conn.execute("INSERT INTO managed VALUES(?,?,?)", (project, 19000, source))
+        calls = []
+        def deploy(*args, **kwargs):
+            calls.append(kwargs)
+            if not kwargs.get("offline"):
+                raise RuntimeError("upgrade failed")
+        with patch("app.docker.from_env") as engine, patch("app.service_containers", return_value=containers), patch("app.check", return_value=("有更新","sha256:previewed")), patch("app.pin_snapshot", return_value=source), patch("app.deploy", side_effect=deploy), patch("app.make_backup", side_effect=lambda *args: calls.append("backup")):
+            engine.return_value.containers.list.return_value = []
+            client.get("/", headers=auth)
+            with client.session_transaction() as session:
+                csrf = session["csrf"]
+            path = "/projects/" + project
+            response = client.post(path+"/image-preview", headers=auth, data={"csrf":csrf,"tag_api":"1.1"})
+            self.assertEqual(response.json["services"][0]["target"], "api:1.1")
+            self.assertEqual(calls, [])
+            response = client.post(path+"/image-apply", headers=auth, data={"csrf":csrf,"image_plan":response.json["plan"]})
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(calls[0], "backup")
+            self.assertEqual(calls[1]["selected"], ("api",))
+            self.assertEqual(calls[1]["expected"], {"api":"sha256:previewed"})
+            self.assertEqual(calls[2]["selected"], ("api",))
+            self.assertTrue(calls[2]["offline"])
+
     def test_snapshot_integrity_and_targets(self):
         import hashlib
         import json

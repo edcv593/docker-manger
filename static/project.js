@@ -466,3 +466,106 @@ if (terminal) {
   });
   window.addEventListener("pagehide", stop);
 }
+const upgradePlanner = document.querySelector(".image-upgrade-plan");
+if (upgradePlanner) {
+  const fetchTags = upgradePlanner.querySelector("[data-fetch-tags]");
+  const status = upgradePlanner.querySelector("[data-image-status]");
+  const preview = upgradePlanner.querySelector("[data-image-preview]");
+  const results = upgradePlanner.querySelector("[data-image-results]");
+  const apply = upgradePlanner.querySelector("[data-image-apply]");
+  const choices = [...preview.querySelectorAll("[data-image-choice]")];
+  let revision = 0;
+
+  function clearPreview() {
+    revision += 1;
+    apply.hidden = true;
+    apply.elements.image_plan.value = "";
+    results.hidden = true;
+    results.replaceChildren();
+  }
+
+  async function jsonResponse(response) {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.message || "操作失败，请重试。");
+    return data;
+  }
+
+  fetchTags.addEventListener("click", async () => {
+    fetchTags.disabled = true;
+    status.textContent = "正在查询各服务的可选标签…";
+    try {
+      const catalog = await jsonResponse(await fetch(upgradePlanner.dataset.tagUrl, {
+        cache:"no-store", headers:{"X-Requested-With":"XMLHttpRequest"},
+      }));
+      let count = 0;
+      for (const choice of choices) {
+        const service = choice.dataset.imageChoice;
+        const data = catalog[service] || {tags:[]};
+        const current = preview.elements.namedItem("tag_" + service).value;
+        choice.replaceChildren(new Option("保持当前", ""), ...data.tags.map(tag => new Option(tag, tag)));
+        if (data.tags.includes(current)) choice.value = current;
+        [...upgradePlanner.querySelectorAll("[data-tag-note]")].find(note => note.dataset.tagNote === service).textContent = data.note || "";
+        count += data.tags.length;
+      }
+      status.textContent = count ? "已找到 " + count + " 个可选标签。" : "暂无可选标签，请查看各服务提示。";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      fetchTags.disabled = false;
+    }
+  });
+
+  for (const choice of choices) choice.addEventListener("change", () => {
+    preview.elements.namedItem("tag_" + choice.dataset.imageChoice).value = choice.value;
+    clearPreview();
+    status.textContent = "";
+  });
+
+  preview.addEventListener("input", event => {
+    if (event.target.matches('input[name^="tag_"]')) {
+      const choice = choices.find(item => item.dataset.imageChoice === event.target.name.slice(4));
+      choice.value = [...choice.options].some(option => option.value === event.target.value) ? event.target.value : "";
+    }
+    clearPreview();
+    status.textContent = "";
+  });
+
+  preview.addEventListener("submit", async event => {
+    event.preventDefault();
+    clearPreview();
+    const checking = revision;
+    const button = event.submitter || preview.querySelector("button");
+    button.disabled = true;
+    status.textContent = "正在核对所选镜像与当前平台…";
+    try {
+      const data = await jsonResponse(await fetch(preview.action, {
+        method:"POST", headers:{"X-Requested-With":"XMLHttpRequest"},
+        body:new URLSearchParams(new FormData(preview)),
+      }));
+      if (checking !== revision) return;
+      for (const item of data.services) {
+        const row = document.createElement("div");
+        row.className = "image-preview-row";
+        const name = document.createElement("strong");
+        name.textContent = item.name;
+        const from = document.createElement("code");
+        from.textContent = item.current;
+        const to = document.createElement("code");
+        to.textContent = item.target;
+        const detail = document.createElement("span");
+        detail.className = "meta";
+        detail.textContent = item.error || "已核对平台 · " + item.digest;
+        row.append(name,from,to,detail);
+        results.append(row);
+      }
+      results.hidden = false;
+      apply.elements.image_plan.value = data.plan || "";
+      apply.hidden = !data.plan;
+      status.textContent = data.plan ? "请核对当前镜像与目标镜像。" : "有目标镜像无法验证，请调整标签。";
+    } catch (error) {
+      if (checking === revision) status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}

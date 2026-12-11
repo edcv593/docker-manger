@@ -27,13 +27,42 @@
     <button formaction="/projects/check">检查更新</button>
   </div>
 </form>
-{% if settings[0] != 'locked' %}
-<details class="image-update-editor"><summary>更新项目镜像</summary>
-  <form method="post" action="/projects/upgrade" {% if in_project_detail %}data-compose-confirm="确认应用项目镜像更新？需要变更的服务会短暂中断。"{% endif %}>
+{% if settings[0] != 'locked' and in_project_detail %}
+<section class="image-upgrade-plan" data-tag-url="{{url_for('project_image_tags',project=project)}}">
+  <div class="project-panel-heading">
+    <h3>选择新版本</h3>
+    <button type="button" data-fetch-tags>查找新标签</button>
+  </div>
+  <p class="meta">按服务选择同类型的较新标签，也可以手动输入。留空表示保持当前镜像。</p>
+  <form method="post" action="{{url_for('project_image_preview',project=project)}}" data-image-preview>
     {{action_fields()}}
-    <p class="meta">留空检查当前标签。确认更新时会重新检查各服务镜像。</p>
-    {% for name,service in services.items() %}<label>{{name}} · {{service.image}}<input name="tag_{{name}}" placeholder="沿用当前标签"></label>{% endfor %}
-    <button class="primary" formaction="/projects/upgrade">确认更新</button>
+    {% for name,service in services.items() %}
+    <div class="image-plan-row">
+      <div><strong>{{name}}</strong><div><code>{{service.image}}</code></div></div>
+      <label>可选标签 <select data-image-choice="{{name}}"><option value="">保持当前</option></select></label>
+      <label>目标标签 <input name="tag_{{name}}" placeholder="如 ubuntu-7.4.6" autocomplete="off"></label>
+      <p class="meta" data-tag-note="{{name}}"></p>
+    </div>
+    {% endfor %}
+    <button class="primary">预览所选更新</button>
+  </form>
+  <p class="meta" data-image-status role="status"></p>
+  <div data-image-results hidden></div>
+  <form method="post" action="{{url_for('project_image_apply',project=project)}}" data-image-apply hidden
+        data-compose-confirm="确认先备份数据，再更新预览中的服务？">
+    {{action_fields()}}
+    <input type="hidden" name="image_plan">
+    <p class="meta">只更新预览中的服务。部署失败时会尝试恢复原镜像。</p>
+    <button class="primary">备份并应用更新</button>
+  </form>
+</section>
+{% elif settings[0] != 'locked' %}
+<details class="image-update-editor"><summary>更新项目镜像</summary>
+  <p class="meta">从项目详情中选择新标签并预览。</p>
+  <a class="btn" href="{{url_for('project_detail',project=project,tab='updates')}}">选择新版本 ↗</a>
+  <form method="post" action="/projects/upgrade">
+    {{action_fields()}}
+    <button class="primary" formaction="/projects/upgrade">确认更新当前标签</button>
   </form>
 </details>
 {% endif %}

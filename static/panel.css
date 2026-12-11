@@ -417,3 +417,14 @@ dialog a:not(.btn) { text-decoration: underline; color: var(--accent); }
 .image-update-service > .chip { flex:none; }
 .image-update-editor { margin-top:12px; }
 .image-update-editor summary { color:#12615b; font-weight:650; cursor:pointer; }
+
+.image-upgrade-plan { border-top:1px solid var(--line); margin-top:16px; padding-top:12px; }
+.image-upgrade-plan h3 { font-size:15px; }
+.image-plan-row { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr); align-items:center; gap:6px 10px; padding:8px 10px; margin:8px 0; border:1px solid var(--line); border-radius:8px; }
+.image-plan-row label,.image-plan-row p { margin:0; }
+.image-plan-row p { grid-column:1/-1; }
+.image-plan-row p:empty { display:none; }
+.image-preview-row { display:grid; gap:4px; border-left:3px solid #13786b; padding:7px 10px; margin:6px 0; background:#f3f9f7; }
+.image-preview-row code:first-of-type { color:#526475; }
+.image-preview-row code:last-of-type { color:#12615b; font-weight:650; }
+@media(max-width:640px) { .image-plan-row { grid-template-columns:repeat(2,minmax(0,1fr)); } .image-plan-row > div { grid-column:1/-1; } }
