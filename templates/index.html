@@ -119,21 +119,46 @@
   </div>
 </div>
 </section>
-<section id="workbench" hidden><div class="installed-heading"><h1>容器工作台</h1><span class="meta" id="workbench-count" aria-live="polite"></span></div>
-<div class="workbench-filter" aria-label="项目筛选">
-  <button type="button" data-workbench-filter="all">全部项目</button>
-  <button type="button" data-workbench-filter="attention">有更新或未运行</button>
-</div>
-<div class="workbench">
+<section id="workbench" hidden>
+  <div class="bench-header">
+    <div><h1>容器工作台</h1><p>查看项目运行状态、镜像更新和数据备份。</p></div>
+    <a class="btn bench-store" href="#store">应用商店 <span aria-hidden="true">↗</span></a>
+  </div>
+  <div class="bench-overview" aria-label="容器概况">
+    <div class="bench-metric"><span>项目</span><strong>{{inventory|length}}</strong></div>
+    <div class="bench-metric bench-metric-running"><span>容器运行中</span><strong>{{rows|selectattr('1','equalto','running')|list|length}}<small> / {{rows|length}}</small></strong></div>
+    <div class="bench-metric bench-metric-update"><span>镜像可更新</span><strong>{{installed|sum(attribute='updates')}}</strong></div>
+  </div>
+  <div class="bench-list">
+    <div class="bench-toolbar">
+      <h2>项目列表</h2>
+      <div class="workbench-filter" aria-label="项目筛选">
+        <button type="button" data-workbench-filter="all">全部项目</button>
+        <button type="button" data-workbench-filter="attention">有更新或未运行</button>
+      </div>
+      <span class="meta" id="workbench-count" aria-live="polite"></span>
+    </div>
+    <div class="bench-columns" aria-hidden="true"><span>项目</span><span>运行状态</span><span>镜像更新</span><span>管理</span></div>
+    <div class="workbench">
 {% set update_names = checks|dictsort|selectattr('1.0','equalto','有更新')|map(attribute=0)|list %}
-{% for project, containers in inventory|default({})|dictsort %}
-{% set running = containers|selectattr('1','equalto','running')|list|length %}
-<article class="card project workbench-project" data-attention="{{running != containers|length or containers|map(attribute=0)|select('in', update_names)|list|length > 0}}">
-  <div class="workbench-row">
-    <div class="workbench-name"><h2><a class="project-detail-link" href="{{url_for('project_detail', project=project)}}">{{project}} ↗</a></h2><span class="meta">{{containers|length}} 个容器</span></div>
+{% set checked_names = checks|dictsort|selectattr('1.0','equalto','已是当前版本')|map(attribute=0)|list %}
 
-    <span class="chip {{'on' if running == containers|length}}">{{running}} / {{containers|length}} 运行中</span>
+{% for project, containers in inventory|dictsort %}
+{% set running = containers|selectattr('1','equalto','running')|list|length %}
+{% set updates = containers|map(attribute=0)|select('in', update_names)|list|length %}
+{% set checked = containers|map(attribute=0)|select('in', checked_names)|list|length %}
+{% set app = app_by_project.get(project, {}) %}
+<article class="card project workbench-project" data-attention="{{running != containers|length or updates > 0}}">
+  <div class="workbench-row">
+    <div class="workbench-name">
+      {% if app.icon %}<img class="bench-icon" src="{{app.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="bench-icon bench-icon-fallback" aria-hidden="true">▦</span>{% endif %}
+      <div><h2><a class="project-detail-link" href="{{url_for('project_detail', project=project)}}" aria-label="{{project}} ↗">{{app.title or project}}</a></h2>
+      <span class="meta">{{project}}</span></div>
+    </div>
+    <div class="bench-state"><span class="bench-status {{'bench-status-ok' if running == containers|length else 'bench-status-warn' if running else 'bench-status-off'}}">{{'全部运行' if running == containers|length else '部分运行' if running else '未运行'}}</span><small>{{running}} / {{containers|length}} 个容器</small></div>
+    <div class="bench-update">{% if updates %}<span class="chip project-update">{{updates}} 项可更新</span>{% elif checked == containers|length %}<span class="meta">已是最新</span>{% else %}<span class="meta">待检查</span>{% endif %}</div>
     <div class="workbench-actions">
+      <a class="btn bench-detail-action" href="{{url_for('project_detail', project=project)}}">详情 <span aria-hidden="true">↗</span></a>
 {% if project in stack_controls|default({}) %}
 {% set settings, services = stack_controls[project] %}
 <button type="button" class="btn" data-open="project-update-{{project}}">更新与回滚</button>
@@ -173,14 +198,14 @@
 {% endif %}
 </div></div><details class="workbench-services" data-project="{{project}}"><summary>容器、镜像与端口</summary><div class="table-scroll"><table><thead><tr><th scope="col">容器</th><th scope="col">镜像与更新</th><th scope="col">端口映射</th><th scope="col">操作</th></tr></thead><tbody>
 {% for name,state,image,bindings in containers|sort %}
-<tr><td><strong>{{name}}</strong><div class="meta">{{'运行中' if state=='running' else state}}</div></td>
-<td><code>{{image}}</code><div class="meta">{{checks.get(name,['未检查'])[0]}}</div></td>
-<td>{% for host,port,target in bindings %}<div><code>{{ ('[' ~ host ~ ']') if ':' in host else (host or '*') }}:{{port}} → {{target}}</code></div>{% else %}<span class="meta">无发布端口</span>{% endfor %}</td>
-<td><button data-manage="{{name}}">管理</button></td></tr>
+<tr><td data-label="容器"><strong>{{name}}</strong><div class="meta">{{{'running':'运行中','exited':'已停止','created':'已创建','restarting':'重启中','paused':'已暂停','dead':'异常'}.get(state,state)}}</div></td>
+<td data-label="镜像"><code>{{image}}</code><div class="meta">{{checks.get(name,['未检查'])[0]}}</div></td>
+<td data-label="端口">{% for host,port,target in bindings %}<div><code>{{ ('[' ~ host ~ ']') if ':' in host else (host or '*') }}:{{port}} → {{target}}</code></div>{% else %}<span class="meta">无发布端口</span>{% endfor %}</td>
+<td class="bench-container-action"><button data-manage="{{name}}">管理</button></td></tr>
 {% endfor %}
 </tbody></table></div></details></article>
 {% endfor %}
-</div><p class="empty" hidden>没有匹配的容器项目</p></section>
+</div><p class="empty" hidden>没有匹配的容器项目</p></div></section>
   {% for n,state,l,w,url in rows %}
   {% set title = n %}
 <dialog id="manage-{{loop.index}}" data-container="{{n}}"><div class="top"><h2>{{title}}</h2><button data-close aria-label="关闭">×</button></div><p class="meta">{{n}} · {{'运行中' if state == 'running' else state}}</p>
