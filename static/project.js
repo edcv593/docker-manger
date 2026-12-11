@@ -5,6 +5,49 @@ if (picker) {
   const toggle = document.getElementById("log-toggle");
   const output = document.getElementById("live-log");
   const status = document.getElementById("log-state");
+  const search = document.getElementById("log-search");
+  const level = document.getElementById("log-level");
+  const count = document.getElementById("log-count");
+  const download = document.getElementById("log-download");
+  let lines = [];
+  let loaded = false;
+  let displayed = [];
+
+  function logLevel(line) {
+    const match = line.slice(0, 192).match(/\b(fatal|critical|error|warn(?:ing)?|info|debug|trace)\b/i);
+    switch (match?.[1].toLowerCase()) {
+      case "fatal": case "critical": case "error": return "error";
+      case "warn": case "warning": return "warn";
+      case "debug": case "trace": return "debug";
+      case "info": return "info";
+      default: return "unknown";
+    }
+  }
+
+  function renderLogs() {
+    if (!loaded) return;
+    const keyword = search.value.trim().toLocaleLowerCase();
+    displayed = lines.filter(line => (!level.value || logLevel(line) === level.value)
+      && (!keyword || line.toLocaleLowerCase().includes(keyword)));
+    const atBottom = output.scrollHeight - output.clientHeight - output.scrollTop < 24;
+    output.textContent = displayed.join("\n") || (lines.length ? "没有匹配的日志。" : "当前没有日志。");
+    count.textContent = displayed.length + " / " + lines.length + " 行";
+    download.disabled = displayed.length === 0;
+    if (atBottom) output.scrollTop = output.scrollHeight;
+  }
+
+  search.addEventListener("input", renderLogs);
+  level.addEventListener("change", renderLogs);
+  download.addEventListener("click", () => {
+    if (!displayed.length) return;
+    const url = URL.createObjectURL(new Blob([displayed.join("\n") + "\n"], {type:"text/plain;charset=utf-8"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = picker.selectedOptions[0].dataset.name + ".log";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
   let active = false;
   let timer;
   let request;
@@ -17,9 +60,9 @@ if (picker) {
       if (!response.ok) throw new Error("Logs unavailable");
       const logs = await response.text();
       if (request !== controller) return;
-      const atBottom = output.scrollHeight - output.clientHeight - output.scrollTop < 24;
-      output.textContent = logs || "当前没有日志。";
-      if (atBottom) output.scrollTop = output.scrollHeight;
+      lines = logs ? logs.replace(/\r?\n$/, "").split(/\r?\n/) : [];
+      loaded = true;
+      renderLogs();
       status.textContent = "每 2 秒刷新";
     } catch (error) {
       if (request !== controller || error.name === "AbortError") return;
@@ -54,6 +97,11 @@ if (picker) {
   picker.addEventListener("change", () => {
     clearTimeout(timer);
     request?.abort();
+    loaded = false;
+    lines = [];
+    displayed = [];
+    count.textContent = "最近 150 行";
+    download.disabled = true;
     output.textContent = active ? "正在读取新容器…" : "点击「开始刷新」查看最近日志。";
     if (active) refresh();
   });
@@ -123,8 +171,21 @@ function formatMemory(bytes) {
   return (bytes / (unit === "GiB" ? 1073741824 : 1048576)).toFixed(1) + " " + unit;
 }
 
-function drawTrend(canvas, points, metric, minimum, color) {
-  const plot = points.filter(point => Number.isFinite(point[metric]));
+function formatRate(bytes) {
+  if (bytes < 1024) return Math.round(bytes) + " B/s";
+  const unit = bytes >= 1048576 ? "MiB/s" : "KiB/s";
+  return (bytes / (unit === "MiB/s" ? 1048576 : 1024)).toFixed(1) + " " + unit;
+}
+
+const rateFields = ["rx", "tx", "read", "write"];
+const trends = [
+  ["cpu", [["cpu","#107971"]], 5, value => value.toFixed(1) + "%"],
+  ["memory", [["memory","#4664b4"]], 1048576, formatMemory],
+  ["network", [["rx","#107971"],["tx","#4664b4"]], 1024, formatRate],
+  ["disk", [["read","#107971"],["write","#4664b4"]], 1024, formatRate],
+];
+
+function drawTrend(canvas, points, series, minimum) {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return;
@@ -133,7 +194,7 @@ function drawTrend(canvas, points, metric, minimum, color) {
   canvas.height = Math.round(height * ratio);
   const ctx = canvas.getContext("2d");
   ctx.scale(ratio, ratio);
-  const top = Math.max(minimum, ...plot.map(point => point[metric])) * 1.12;
+  const top = Math.max(minimum, ...points.flatMap(point => series.map(([key]) => point[key] ?? 0))) * 1.12;
   ctx.strokeStyle = "#dce8ed";
   for (const fraction of [0.25, 0.5, 0.75, 1]) {
     ctx.beginPath();
@@ -145,37 +206,41 @@ function drawTrend(canvas, points, metric, minimum, color) {
   const start = Math.max(end - historyWindow, (points[0]?.time || end) - 4000);
   const span = Math.max(15000, end - start);
   const x = point => (point.time - (end - span)) / span * (width - 4);
-  const y = point => height - 2 - point[metric] / top * (height - 5);
-  ctx.beginPath();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.8;
-  let contiguous = false;
-  for (const point of points) {
-    if (!Number.isFinite(point[metric])) {
-      contiguous = false;
-      continue;
-    }
-    if (contiguous) ctx.lineTo(x(point), y(point));
-    else ctx.moveTo(x(point), y(point));
-    contiguous = true;
-  }
-  ctx.stroke();
-  if (plot.length) {
-    const latest = plot.at(-1);
+  const y = value => height - 2 - value / top * (height - 5);
+  for (const [metric, color] of series) {
     ctx.beginPath();
-    ctx.fillStyle = color;
-    ctx.arc(x(latest), y(latest), 2, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    let latest;
+    let contiguous = false;
+    for (const point of points) {
+      if (!Number.isFinite(point[metric])) {
+        contiguous = false;
+        continue;
+      }
+      if (contiguous) ctx.lineTo(x(point), y(point[metric]));
+      else ctx.moveTo(x(point), y(point[metric]));
+      contiguous = true;
+      latest = point;
+    }
+    ctx.stroke();
+    if (latest) {
+      ctx.beginPath();
+      ctx.fillStyle = color;
+      ctx.arc(x(latest), y(latest[metric]), 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   return top;
 }
 
 function renderTrend(card) {
   const points = statsHistory.get(card)?.points || [];
-  const cpuScale = drawTrend(card.querySelector('[data-series="cpu"]'), points, "cpu", 5, "#107971");
-  const memoryScale = drawTrend(card.querySelector('[data-series="memory"]'), points, "memory", 1048576, "#4664b4");
-  if (cpuScale) card.querySelector("[data-cpu-scale]").textContent = "刻度 0–" + cpuScale.toFixed(1) + "%";
-  if (memoryScale) card.querySelector("[data-memory-scale]").textContent = "刻度 0–" + formatMemory(memoryScale);
+  for (const [name, series, minimum, format] of trends) {
+    const canvas = card.querySelector('[data-series="' + name + '"]');
+    const top = drawTrend(canvas, points, series, minimum);
+    if (top) card.querySelector("[data-" + name + "-scale]").textContent = "刻度 0–" + format(top);
+  }
 }
 
 async function refreshUsage() {
@@ -199,6 +264,13 @@ async function refreshUsage() {
           point.cpu = cpuDelta / systemDelta * sample.cpus * 100;
         }
         if (sample.running && sample.memory !== null) point.memory = sample.memory;
+        if (comparable && now > previous.time) {
+          for (const metric of rateFields) {
+            if (Number.isFinite(sample[metric]) && Number.isFinite(previous[metric]) && sample[metric] >= previous[metric]) {
+              point[metric] = (sample[metric] - previous[metric]) * 1000 / (now - previous.time);
+            }
+          }
+        }
         history.previous = sample.running ? {...sample,time:now} : undefined;
         cpu.textContent = !sample.running ? "已停止" : point.cpu === undefined ? "采样中" : point.cpu.toFixed(1) + "%";
         memory.textContent = point.memory === undefined
@@ -207,6 +279,9 @@ async function refreshUsage() {
         history.previous = undefined;
         cpu.textContent = "暂不可用";
         memory.textContent = "—";
+      }
+      for (const metric of rateFields) {
+        card.querySelector('[data-rate="' + metric + '"]').textContent = point[metric] === undefined ? "—" : formatRate(point[metric]);
       }
       history.points.push(point);
       history.points = history.points.filter(item => item.time >= now - historyWindow);
