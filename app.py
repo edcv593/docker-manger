@@ -1,4 +1,5 @@
 from hashlib import sha256
+from ipaddress import ip_address
 import hmac
 import json
 import os
@@ -84,10 +85,21 @@ def safe_link(value):
     return value
 
 
+def is_loopback(hostname):
+    if hostname == "localhost":
+        return True
+    try:
+        return ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
 @app.get("/")
 def home():
-    lan_host = os.environ["LAN_HOST"]
-    local = urlsplit(request.host_url).hostname == lan_host
+    lan_host = os.environ["LAN_HOST"].strip().strip("[]").lower().rstrip(".")
+    access_host = (urlsplit(request.host_url).hostname or "").lower().rstrip(".")
+    local = access_host == lan_host or (is_loopback(access_host) and is_loopback(lan_host))
+    link_host = f"[{lan_host}]" if ":" in lan_host else lan_host
     with status_db() as conn:
         managed_ports = dict(conn.execute("SELECT project,port FROM managed"))
         links = {n: (l, w) for n, l, w in conn.execute("SELECT * FROM links")}
@@ -105,8 +117,8 @@ def home():
             if managed_port and any(item.get("HostPort") == managed_port for items in ports.values() for item in (items or [])):
                 web = [managed_port]
             lan, wan = links.get(c.name, ("", ""))
-            lan = lan or (f"http://{lan_host}:{web[0]}" if len(web) == 1 else "")
-            entry = lan if local else wan
+            lan = lan or (f"http://{link_host}:{web[0]}" if len(web) == 1 else "")
+            entry = (lan or wan) if local else wan
             rows.append((c.name, c.status, lan, wan, entry))
             image = c.attrs.get("Config", {}).get("Image", "")
             service = c.labels.get("com.docker.compose.service") or c.name
