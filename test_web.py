@@ -112,6 +112,40 @@ class WebFlow(unittest.TestCase):
         with center.status_db() as conn:
             self.assertEqual(conn.execute("SELECT spec FROM managed WHERE project=?", (name,)).fetchone()[0], original)
 
+    def test_compose_failure_retains_checkpoint_for_manual_rollback(self):
+        center.worker_started = True
+        client = center.app.test_client()
+        auth = {"Authorization": "Basic YWRtaW46dGVzdC1vbmx5"}
+        name = "apply-compose-test"
+        original = "services: {web: {image: nginx:alpine}}"
+        edited = "services: {web: {image: nginx:stable}}"
+        path = "/workbench/project/" + name
+        with center.status_db() as conn:
+            conn.execute("INSERT INTO managed VALUES(?,?,?)", (name, 18095, original))
+            conn.execute("INSERT INTO compose_drafts VALUES(?,?,1)", (name, edited))
+        events = []
+        def backup(*args):
+            events.append("backup")
+            return "a" * 32
+        def deployment(*args, **kwargs):
+            events.append("rollback" if kwargs["offline"] else "apply")
+            if not kwargs["offline"]:
+                raise RuntimeError("fixture failure")
+        with patch("app.docker.from_env") as engine, patch("app.service_containers"), patch("app.pin_snapshot", return_value=original), patch("app.make_backup", side_effect=backup), patch("app.deploy", side_effect=deployment):
+            engine.return_value.containers.list.return_value = []
+            page = client.get(path, headers=auth)
+            self.assertIn("预览已保存草稿", page.text)
+            with client.session_transaction() as session:
+                fields = {"csrf":session["csrf"], "revision":"1", "base":center.sha256(original.encode()).hexdigest()}
+            page = client.post(path+"/compose/apply", headers=auth, data=fields, follow_redirects=True)
+            self.assertIn("回滚 Compose", page.text)
+            with center.status_db() as conn:
+                self.assertEqual(conn.execute("SELECT phase FROM compose_releases WHERE project=?", (name,)).fetchone()[0], "failed")
+            fields["checkpoint"] = "a" * 32
+            response = client.post(path+"/compose/rollback", headers=auth, data=fields)
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(events, ["backup", "apply", "rollback"])
+
     def test_fn_import(self):
         path = center.fn_sources / "demo"
         (path / "app/docker").mkdir(parents=True,exist_ok=True)

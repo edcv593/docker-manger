@@ -60,3 +60,16 @@ if (picker) {
 
   window.addEventListener("pagehide", pause);
 }
+
+for (const form of document.querySelectorAll("[data-compose-confirm]")) {
+  form.addEventListener("submit", event => {
+    if (!window.confirm(form.dataset.composeConfirm)) {
+      event.preventDefault();
+      return;
+    }
+    const button = form.querySelector("button");
+    button.disabled = true;
+    button.textContent = "处理中…";
+    form.setAttribute("aria-busy", "true");
+  });
+}
