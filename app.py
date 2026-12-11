@@ -453,14 +453,17 @@ def open_project_terminal(project, name):
         with terminal_lock:
             if len(terminals) >= 8:
                 abort(409, "终端会话已满，请先关闭闲置终端。")
-            exec_id = client.api.exec_create(container.id, ["/bin/sh"], stdin=True, tty=True,
-                                             environment={"TERM": "dumb"})["Id"]
+            shell = 'if command -v bash >/dev/null 2>&1; then exec bash --noprofile --norc -i; fi; exec sh -i'
+            exec_id = client.api.exec_create(
+                container.id, ["/bin/sh", "-c", shell], stdin=True, tty=True,
+                environment={"TERM": "xterm-256color", "HISTFILE": "/dev/null"}
+            )["Id"]
             raw = client.api.exec_start(exec_id, tty=True, socket=True)
             connection = getattr(raw, "_sock", raw)
-            connection.settimeout(0.2)
+            connection.settimeout(0.1)
             token = os.urandom(24).hex()
             timer = threading.Timer(600, close_project_terminal, args=(token,))
-            terminals[token] = (session["csrf"], client, raw, connection, timer)
+            terminals[token] = (session["csrf"], client, raw, connection, timer, exec_id)
             registered = True
             timer.daemon = True
             timer.start()
@@ -480,7 +483,7 @@ def close_project_terminal(token):
     with terminal_lock:
         terminal = terminals.pop(token, None)
         if terminal:
-            _, client, raw, connection, timer = terminal
+            _, client, raw, connection, timer, _ = terminal
             timer.cancel()
             try:
                 connection.shutdown(socket.SHUT_RDWR)
@@ -501,7 +504,16 @@ def project_terminal_exchange(token):
         terminal = terminals.get(token)
         if not terminal or not hmac.compare_digest(terminal[0], session["csrf"]):
             abort(404)
-        _, _, _, connection, _ = terminal
+        _, client, _, connection, _, exec_id = terminal
+        if not closed and ("rows" in request.form or "cols" in request.form):
+            try:
+                rows = read_bound(request.form.get("rows", ""), 2, 300)
+                cols = read_bound(request.form.get("cols", ""), 2, 500)
+                client.api.exec_resize(exec_id, height=rows, width=cols)
+            except ValueError as error:
+                abort(400, str(error))
+            except docker.errors.DockerException:
+                closed = True
         if not closed:
             try:
                 if data:

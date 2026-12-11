@@ -369,3 +369,13 @@ dialog a:not(.btn) { text-decoration: underline; color: var(--accent); }
 #container-terminal { width:min(760px,94vw); }
 #terminal-output { height:clamp(220px,45vh,420px); overflow:auto; background:#101827; color:#e2ecff; padding:12px; border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; }
 #terminal-input-form .actions { display:grid; grid-template-columns:minmax(0,1fr) auto auto; }
+
+.container-usage .usage-chart { margin-top:5px; }
+.usage-chart canvas { display:block; width:100%; height:62px; }
+.usage-chart small { display:block; color:var(--muted); font-size:10px; }
+#terminal-screen { height:clamp(235px,49vh,490px); min-width:0; background:#101827; border-radius:8px; padding:8px; overflow:hidden; }
+#terminal-screen .xterm { height:100%; }
+.terminal-keys { margin-top:8px; }
+#container-terminal.terminal-expanded, #container-terminal:fullscreen { width:100%; height:100%; max-width:none; max-height:none; margin:0; border-radius:0; }
+#container-terminal.terminal-expanded { position:fixed; inset:0; }
+#container-terminal.terminal-expanded #terminal-screen, #container-terminal:fullscreen #terminal-screen { height:calc(100dvh - 155px); }

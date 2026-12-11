@@ -177,8 +177,9 @@ class WebFlow(unittest.TestCase):
                 with other.session_transaction() as session:
                     wrong = session["csrf"]
                 self.assertEqual(other.post(url, headers=auth, data={"csrf":wrong}).status_code,404)
-                reply = client.post(url, headers=auth, data={"csrf":csrf,"input":"exit\n"})
+                reply = client.post(url, headers=auth, data={"csrf":csrf,"input":"exit\n","rows":"28","cols":"90"})
                 self.assertEqual(center.base64.b64decode(reply.json["output"]), b"fixture shell")
+                api.exec_resize.assert_called_once_with("test-exec", height=28, width=90)
             finally:
                 self.assertTrue(client.post(url, headers=auth, data={"csrf":csrf,"close":"yes"}).json["closed"])
 

@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{project}} · Docker Manger</title>
   <link rel="stylesheet" href="{{url_for('static',filename='panel.css',v=panel_revision)}}">
+  <link rel="stylesheet" href="{{url_for('static',filename='terminal-vendor/xterm.css',v='5.5.0')}}">
+  <script defer src="{{url_for('static',filename='terminal-vendor/xterm.js',v='5.5.0')}}"></script>
+  <script defer src="{{url_for('static',filename='terminal-vendor/addon-fit.js',v='0.10.0')}}"></script>
   <script defer src="{{url_for('static',filename='project.js',v=panel_revision)}}"></script>
 </head>
 <body>
@@ -33,8 +36,8 @@
         {% for port in item.ports %}<div class="meta">{{port}}</div>{% endfor %}
         {% if item.status == 'running' %}
         <dl class="container-usage" data-stats-url="{{url_for('project_container_stats',project=project,name=item.name)}}">
-          <div><dt>CPU</dt><dd data-cpu>读取中</dd></div>
-          <div><dt>内存</dt><dd data-memory>读取中</dd></div>
+          <div><dt>CPU</dt><dd data-cpu>读取中</dd><dd class="usage-chart"><canvas data-series="cpu" role="img" aria-label="最近四分钟 CPU 占用趋势"></canvas><small data-cpu-scale></small></dd></div>
+          <div><dt>内存</dt><dd data-memory>读取中</dd><dd class="usage-chart"><canvas data-series="memory" role="img" aria-label="最近四分钟内存占用趋势"></canvas><small data-memory-scale></small></dd></div>
         </dl>
         {% endif %}
         <div class="container-control-actions">
@@ -131,13 +134,20 @@
     {% if not checkpoint and not image_rollback %}<p class="meta">暂无可用的回滚点。</p>{% endif %}
   </section>
   <dialog id="container-terminal" aria-labelledby="terminal-title" data-csrf="{{session.csrf}}">
-    <div class="top"><h2 id="terminal-title">容器终端</h2><button id="terminal-close" type="button">关闭</button></div>
+    <div class="top">
+      <h2 id="terminal-title">容器终端</h2>
+      <div class="actions"><button id="terminal-fullscreen" type="button" aria-pressed="false">全屏</button><button id="terminal-close" type="button">关闭</button></div>
+    </div>
     <p id="terminal-state" class="meta" role="status"></p>
-    <pre id="terminal-output" tabindex="0"></pre>
-    <form id="terminal-input-form">
-      <label for="terminal-input">命令</label>
-      <div class="actions"><input id="terminal-input" autocomplete="off" spellcheck="false" maxlength="1024"><button id="terminal-send" class="primary">发送</button><button id="terminal-interrupt" type="button">Ctrl+C</button></div>
-    </form>
+    <div id="terminal-screen"></div>
+    <div class="terminal-keys actions" aria-label="终端快捷键">
+      <button type="button" data-terminal-key="tab">Tab</button>
+      <button type="button" data-terminal-key="up" aria-label="向上">↑</button>
+      <button type="button" data-terminal-key="down" aria-label="向下">↓</button>
+      <button type="button" data-terminal-key="left" aria-label="向左">←</button>
+      <button type="button" data-terminal-key="right" aria-label="向右">→</button>
+      <button type="button" data-terminal-key="interrupt">Ctrl+C</button>
+    </div>
   </dialog>
 </main>
 </body>
