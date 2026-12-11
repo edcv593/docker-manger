@@ -2,6 +2,7 @@ from hashlib import sha256
 from difflib import unified_diff
 from ipaddress import ip_address
 import hmac
+import base64
 import json
 import os
 import sqlite3
@@ -380,10 +381,13 @@ def compose_release(project, action):
 def container_action(action):
     if action not in {"start", "stop", "restart"}:
         abort(404)
+    project = request.form.get("return_project")
     with operations:
         client = docker.from_env()
         try:
             container = client.containers.get(request.form.get("name", ""))
+            if project and container_project(container) != project:
+                abort(404)
             if container.short_id == socket.gethostname():
                 abort(409, "请在宿主机上管理 Docker Manger 本身。")
             if action == "start":
@@ -399,7 +403,122 @@ def container_action(action):
         finally:
             client.close()
     flash({"start": "启动请求已完成", "stop": "停止请求已完成", "restart": "重启请求已完成"}[action], "success")
+    if project:
+        return redirect(url_for("project_detail", project=project, tab="containers"))
     return redirect("/#workbench")
+
+
+def container_project(container):
+    return container.labels.get("com.docker.compose.project") or container.name
+
+
+@app.get("/workbench/project/<project>/containers/<name>/stats")
+def project_container_stats(project, name):
+    client = docker.from_env(timeout=5)
+    try:
+        container = client.containers.get(name)
+        if container_project(container) != project:
+            abort(404)
+        if container.status != "running":
+            return jsonify(running=False)
+        sample = container.stats(stream=False, one_shot=True)
+        cpu = sample.get("cpu_stats") or {}
+        usage = cpu.get("cpu_usage") or {}
+        memory = sample.get("memory_stats") or {}
+        memory_details = memory.get("stats") or {}
+        cache = memory_details.get("total_inactive_file", memory_details.get("inactive_file", 0))
+        return jsonify(running=True, cpu=usage.get("total_usage"), system=cpu.get("system_cpu_usage"),
+                       cpus=cpu.get("online_cpus") or len(usage.get("percpu_usage") or []) or 1,
+                       memory=max(0, memory["usage"] - cache) if "usage" in memory else None,
+                       limit=memory.get("limit"))
+    except docker.errors.NotFound:
+        abort(404)
+    except docker.errors.DockerException:
+        abort(409, "容器暂时无法提供资源数据。")
+    finally:
+        client.close()
+
+
+@app.post("/workbench/project/<project>/containers/<name>/terminal")
+def open_project_terminal(project, name):
+    client = docker.from_env(timeout=8)
+    raw = None
+    registered = False
+    try:
+        container = client.containers.get(name)
+        if container_project(container) != project:
+            abort(404)
+        if container.short_id == socket.gethostname() or container.status != "running":
+            abort(409, "请选择运行中的应用容器。")
+        with terminal_lock:
+            if len(terminals) >= 8:
+                abort(409, "终端会话已满，请先关闭闲置终端。")
+            exec_id = client.api.exec_create(container.id, ["/bin/sh"], stdin=True, tty=True,
+                                             environment={"TERM": "dumb"})["Id"]
+            raw = client.api.exec_start(exec_id, tty=True, socket=True)
+            connection = getattr(raw, "_sock", raw)
+            connection.settimeout(0.2)
+            token = os.urandom(24).hex()
+            timer = threading.Timer(600, close_project_terminal, args=(token,))
+            terminals[token] = (session["csrf"], client, raw, connection, timer)
+            registered = True
+            timer.daemon = True
+            timer.start()
+        return jsonify(token=token), 201
+    except docker.errors.NotFound:
+        abort(404)
+    except (docker.errors.DockerException, OSError):
+        abort(409, "容器终端无法打开，请确认容器内有 /bin/sh。")
+    finally:
+        if not registered:
+            if raw is not None:
+                raw.close()
+            client.close()
+
+
+def close_project_terminal(token):
+    with terminal_lock:
+        terminal = terminals.pop(token, None)
+        if terminal:
+            _, client, raw, connection, timer = terminal
+            timer.cancel()
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            raw.close()
+            client.close()
+
+
+@app.post("/workbench/terminal/<token>")
+def project_terminal_exchange(token):
+    data = request.form.get("input", "").encode()
+    if len(data) > 4096:
+        abort(400, "单次终端输入最多 4 KiB。")
+    output = b""
+    closed = request.form.get("close") == "yes"
+    with terminal_lock:
+        terminal = terminals.get(token)
+        if not terminal or not hmac.compare_digest(terminal[0], session["csrf"]):
+            abort(404)
+        _, _, _, connection, _ = terminal
+        if not closed:
+            try:
+                if data:
+                    connection.sendall(data)
+            except OSError:
+                closed = True
+            if not closed:
+                try:
+                    output = connection.recv(8192)
+                    closed = not output
+                except socket.timeout:
+                    pass
+                except OSError:
+                    closed = True
+        if closed:
+            close_project_terminal(token)
+    return jsonify(output=base64.b64encode(output).decode(), closed=closed)
 
 
 @app.get("/containers/logs/<name>")
@@ -644,6 +763,8 @@ from project_updates import image_spec, pin_snapshot, service_containers
 from project_backups import apply_snapshot, backup_targets, export_bundle, quiesce, stage_bundle, validated_snapshot, verify_database, write_snapshot
 
 operations = threading.Lock()
+terminal_lock = threading.RLock()
+terminals = {}
 worker_started = False
 worker_lock = threading.Lock()
 

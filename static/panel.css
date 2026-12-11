@@ -358,3 +358,14 @@ dialog a:not(.btn) { text-decoration: underline; color: var(--accent); }
   .project-tabs [role="tab"] { padding:9px 10px; }
   .project-backup-tools { grid-template-columns:minmax(0,1fr); }
 }
+
+.container-control-head,.container-control-actions { display:flex; gap:8px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }
+.container-control-actions { justify-content:flex-start; margin-top:10px; }
+.container-control-actions form { margin:0; }
+.container-usage { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:8px 0 0; }
+.container-usage div { padding:5px 8px; background:#fff; border:1px solid var(--line); border-radius:8px; }
+.container-usage dt { color:var(--muted); font-size:12px; }
+.container-usage dd { margin:0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+#container-terminal { width:min(760px,94vw); }
+#terminal-output { height:clamp(220px,45vh,420px); overflow:auto; background:#101827; color:#e2ecff; padding:12px; border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; }
+#terminal-input-form .actions { display:grid; grid-template-columns:minmax(0,1fr) auto auto; }

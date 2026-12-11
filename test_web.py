@@ -146,6 +146,42 @@ class WebFlow(unittest.TestCase):
             self.assertEqual(response.status_code, 302)
             self.assertEqual(events, ["backup", "apply", "rollback"])
 
+    def test_project_resource_stats_and_terminal_are_scoped(self):
+        center.worker_started = True
+        client = center.app.test_client()
+        auth = {"Authorization": "Basic YWRtaW46dGVzdC1vbmx5"}
+        with patch("app.docker.from_env") as engine:
+            engine.return_value.containers.list.return_value = []
+            container = engine.return_value.containers.get.return_value
+            container.labels = {"com.docker.compose.project": "resource-demo"}
+            container.status = "running"
+            container.stats.return_value = {
+                "cpu_stats": {"cpu_usage": {"total_usage": 200}, "system_cpu_usage": 1000, "online_cpus": 4},
+                "memory_stats": {"usage": 2048, "limit": 4096, "stats": {"inactive_file": 512}},
+            }
+            root = "/workbench/project/resource-demo/containers/test"
+            self.assertEqual(client.get(root+"/stats", headers=auth).json["memory"], 1536)
+            self.assertEqual(client.get(root.replace("resource-demo", "other")+"/stats", headers=auth).status_code,404)
+            client.get("/", headers=auth)
+            with client.session_transaction() as session:
+                csrf = session["csrf"]
+            api = engine.return_value.api
+            api.exec_create.return_value = {"Id": "test-exec"}
+            api.exec_start.return_value._sock.recv.return_value = b"fixture shell"
+            response = client.post(root+"/terminal", headers=auth, data={"csrf":csrf})
+            self.assertEqual(response.status_code,201)
+            url = "/workbench/terminal/"+response.json["token"]
+            try:
+                other = center.app.test_client()
+                other.get("/", headers=auth)
+                with other.session_transaction() as session:
+                    wrong = session["csrf"]
+                self.assertEqual(other.post(url, headers=auth, data={"csrf":wrong}).status_code,404)
+                reply = client.post(url, headers=auth, data={"csrf":csrf,"input":"exit\n"})
+                self.assertEqual(center.base64.b64decode(reply.json["output"]), b"fixture shell")
+            finally:
+                self.assertTrue(client.post(url, headers=auth, data={"csrf":csrf,"close":"yes"}).json["closed"])
+
     def test_fn_import(self):
         path = center.fn_sources / "demo"
         (path / "app/docker").mkdir(parents=True,exist_ok=True)
