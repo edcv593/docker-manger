@@ -23,8 +23,8 @@ class WebFlow(unittest.TestCase):
             with client.session_transaction() as s:
                 token = s["csrf"]
             path = "/install/whoami"
-            self.assertEqual(client.post(path,headers=auth,data={"port":"19000"}).status_code,403)
-            fields = {"csrf":token,"port":"19000"}
+            self.assertEqual(client.post(path,headers=auth,data={"port":"19001"}).status_code,403)
+            fields = {"csrf":token,"port":"19001"}
             self.assertEqual(client.post(path,headers=auth,data=fields).status_code,302)
             self.assertEqual(client.post(path,headers=auth,data=fields).status_code,409)
             deploy.assert_called_once()
@@ -498,3 +498,73 @@ volumes:
             response = client.post("/store/import", headers=auth,
                                    data={"csrf": csrf, "source": "fnos", "path": path})
             self.assertIn("configure=fnos-actual-budget", response.location)
+
+    def test_update_hub_guards_and_telegram(self):
+        center.worker_started = True
+        client = center.app.test_client()
+        headers = {"Authorization":"Basic YWRtaW46dGVzdC1vbmx5","X-Requested-With":"XMLHttpRequest"}
+        path = "/update-center"
+        self.assertEqual(client.get(path).status_code,401)
+        with patch("app.docker.from_env") as engine:
+            engine.return_value.containers.list.return_value = []
+            self.assertEqual(client.get(path,headers=headers).status_code,200)
+        with client.session_transaction() as session:
+            csrf = session["csrf"]
+        def submit(**fields):
+            return client.post(path+"/submit",headers=headers,data=dict(csrf=csrf,**fields))
+        self.assertEqual(submit(plan="tampered").status_code,409)
+        self.assertEqual(submit(rollback="999999").status_code,409)
+        self.assertEqual(submit().status_code,400)
+        self.assertFalse(center.hub.busy.locked())
+        with patch("app.telegram_config",return_value=["123:test","456"]), patch("app.urlopen") as send:
+            import io
+            send.return_value.__enter__.return_value = io.BytesIO(b'{"ok":true}')
+            resp=client.post(path+"/telegram",headers=headers,data={"csrf":csrf,"test":"1"})
+            self.assertEqual(resp.status_code,200)
+            self.assertIn(b'456',send.call_args.args[0].data)
+            send.side_effect=RuntimeError("123:test")
+            resp=client.post(path+"/telegram",headers=headers,data={"csrf":csrf,"test":"1"})
+            self.assertEqual(resp.status_code,409)
+            self.assertNotIn(b"123:test",resp.data)
+
+    def test_port_retry_and_notification_isolation(self):
+        import delivery
+        import ports
+        center.worker_started=True
+        client=center.app.test_client()
+        auth={"Authorization":"Basic YWRtaW46dGVzdC1vbmx5"}
+        with patch("app.docker.from_env") as engine, patch("app.deploy",side_effect=[RuntimeError("address already in use"),None]) as deploy:
+            engine.return_value.containers.list.return_value=[]
+            self.assertEqual(client.get("/notifications",headers=auth).status_code,200)
+            with client.session_transaction() as sess:
+                csrf=sess["csrf"]
+            with patch("app.store_entries",return_value={"demo-ports":({}, "services: {}", "")}):
+                r=client.post("/install/demo-ports",headers=auth,data={"csrf":csrf,"auto_ports":"1"})
+                self.assertEqual(r.status_code,302)
+                self.assertNotEqual(deploy.call_args_list[0].args[1],deploy.call_args_list[1].args[1])
+            assigned=ports.assign({"auto_ports":"1"},3,{20000})
+            self.assertEqual(len(set(assigned[k] for k in ("port","port_1","port_2"))),3)
+            self.assertNotIn("20000",assigned.values())
+            with self.assertRaises(ValueError):
+                ports.assign({"port":"9090"},1,{9090})
+            with patch("delivery.endpoint",return_value="configured"), patch("delivery.emit",side_effect=[True,RuntimeError(),True,True]):
+                result=delivery.send(center,"failure","test")
+                self.assertFalse(result["wecom"])
+                self.assertTrue(result["webhook"])
+            self.assertEqual(client.get("/update-center/results",headers=auth).status_code,200)
+
+    def test_hub_settings(self):
+        center.worker_started=True
+        client=center.app.test_client()
+        auth={"Authorization":"Basic YWRtaW46dGVzdC1vbmx5"}
+        self.assertEqual(client.get("/registries",headers=auth).status_code,200)
+        with client.session_transaction() as sess:
+            csrf=sess["csrf"]
+        with patch("app.cli") as cli,patch("app.docker_registry_config",return_value=Path(sandbox.name)):
+            r=client.post("/registries",headers=auth,data=dict(csrf=csrf,host="docker.io",username="demo",secret="secret-token"),follow_redirects=True)
+            cli.assert_called_once_with(["login","--username","demo","--password-stdin"],timeout=20,secret_input="secret-token\n")
+            self.assertNotIn(b"secret-token",r.data)
+            self.assertIn("已配置登录",r.text)
+            r=client.post("/registries",headers=auth,data=dict(csrf=csrf,host="docker.io",action="remove"))
+            cli.assert_called_with(["logout"],timeout=15)
+        self.assertEqual(client.post("/update-center/frequency",headers=auth,data=dict(csrf=csrf,hours="0")).status_code,400)

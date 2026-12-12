@@ -2,11 +2,11 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Docker Manger · 应用中心</title>
 <link rel="stylesheet" href="{{url_for('static',filename='panel.css', v=panel_revision)}}"></head><body>
 {% macro csrf() %}<input type="hidden" name="csrf" value="{{session.csrf}}">{% endmacro %}
-<div class="shell"><aside><div class="brand"><span class="logo">▦</span>Docker Manger</div><a class="nav" href="#installed"><span>▦</span>已安装<small>{{installed|length}}</small></a><a class="nav" href="#store"><span>▤</span>应用商店<small>{{listings|length + apps|length}}</small></a><a class="nav" href="#workbench"><span>▥</span>工作台</a></aside>
-<main><header><span>工作区 / <strong id="view-title">已安装</strong></span><input type="search" id="search" placeholder="搜索应用或容器" aria-label="搜索应用或容器"></header><div id="page-notice" class="notice" role="status" aria-live="polite" hidden></div><div id="server-feedback" hidden>{% for tone,message in get_flashed_messages(with_categories=true) %}<span data-tone="{{tone}}">{{message}}</span>{% endfor %}</div>
+<div class="shell">{% include '_sidebar.html' %}
+<main><header><span>工作区 / <strong id="view-title">我的应用</strong></span><input type="search" id="search" placeholder="搜索应用或容器" aria-label="搜索应用或容器"></header><div id="page-notice" class="notice" role="status" aria-live="polite" hidden></div><div id="server-feedback" hidden>{% for tone,message in get_flashed_messages(with_categories=true) %}<span data-tone="{{tone}}">{{message}}</span>{% endfor %}</div>
 <section id="installed">
   <div class="installed-heading">
-    <div><h1>已安装</h1><p>打开应用，查看项目服务和镜像状态。</p></div>
+    <div><h1>我的应用</h1><p>打开应用，查看项目服务和镜像状态。</p></div>
     <a class="btn primary" href="#store">浏览应用商店 ↗</a>
   </div>
   <div class="installed-summary" aria-label="运行概况">
@@ -69,10 +69,10 @@
       </article>
 <dialog id="install-{{loop.index}}" data-app-key="{{key}}"><div class="top"><h2>安装 {{a.name}}</h2><button data-close aria-label="关闭">×</button></div><form action="/install/{{key}}" method="post">{{csrf()}}{% for service,image,ports,mounts in a.services %}<p><strong>{{service}}</strong><br><code>{{image}}</code></p><div class="meta">端口映射
 {% for port in ports %}{% set mapping = (port|string)|replace('${APP_BIND_IP:-127.0.0.1}', bind_ip|default('127.0.0.1')) %}
-<span data-port-mapping="{{mapping}}">{{mapping|replace('${APP_PORT}', a.port|string)}}</span>{{ '、' if not loop.last }}
+<span data-port-mapping="{{mapping}}">{{mapping|replace('${APP_PORT}', '自动')}}</span>{{ '、' if not loop.last }}
 {% else %}无{% endfor %}
 · 数据挂载 {{mounts}} 项</div>{% endfor %}
-<label>宿主机端口<input type="number" name="port" value="{{a.port}}" min="1" max="65535" required></label>{% if a.target %}
+<label><input name="auto_ports" type="checkbox" value="1" checked style="width:auto"> 自动分配空闲端口</label><p class="meta">默认随机分配，关闭后可手动填写。</p><label>宿主机端口<input type="number" name="port" value="{{a.port}}" min="1" max="65535" required></label>{% if a.target %}
 <p class="meta">容器端口 {{a.target}}</p>
 {% for mount in a.mounts %}<label>宿主机数据目录 → {{mount.target}}<input name="mount_{{loop.index0}}" placeholder="/srv/app-data" required></label>{% endfor %}
 {% for key,value in a.env.items() %}<label>{{key}}<input name="env_{{key}}" value="{{value}}"></label>{% endfor %}
@@ -121,8 +121,8 @@
 </section>
 <section id="workbench" hidden>
   <div class="bench-header">
-    <div><h1>容器工作台</h1><p>查看项目运行状态、镜像更新和数据备份。</p></div>
-    <div class="actions"><a class="btn bench-store" href="{{url_for('registry_settings')}}">镜像仓库</a><a class="btn bench-store" href="#store">应用商店 <span aria-hidden="true">↗</span></a></div>
+    <div><h1>项目与容器</h1><p>查看项目运行状态、镜像更新和数据备份。</p></div>
+    <div class="actions"><a class="btn bench-store" href="{{url_for('registry_settings')}}">仓库认证</a><a class="btn bench-store" href="#store">应用商店 <span aria-hidden="true">↗</span></a></div>
   </div>
   <div class="bench-overview" aria-label="容器概况">
     <div class="bench-metric"><span>项目</span><strong>{{inventory|length}}</strong></div>

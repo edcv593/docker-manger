@@ -3,21 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>镜像仓库 · Docker Manger</title>
+  <title>仓库认证 · Docker Manger</title>
   <link rel="stylesheet" href="{{url_for('static',filename='panel.css',v=panel_revision)}}">
   <script defer src="{{url_for('static',filename='project.js',v=panel_revision)}}"></script>
 </head>
 <body>
-<main class="project-detail">
+<div class="shell">{% include '_sidebar.html' %}<main class="project-detail">
   <div class="project-heading">
-    <a class="project-back" href="{{url_for('home',_anchor='workbench')}}">← 工作台</a>
-    <h1>镜像仓库</h1>
-    <p class="meta">Docker Hub 和公开 GHCR 可直接查询。私有仓库可在这里添加认证。</p>
+    <a class="project-back" href="{{url_for('home',_anchor='workbench')}}">← 项目与容器</a>
+    <h1>仓库认证</h1>
+    <p class="meta">分别管理 Docker Hub、GHCR 和自建仓库的访问凭据。</p>
   </div>
   {% for tone,message in get_flashed_messages(with_categories=true) %}<p class="notice" data-tone="{{tone}}" role="status">{{message}}</p>{% endfor %}
+  <section class="detail-panel">
+    <h2>Docker Hub</h2>
+    <p class="meta">{{"已配置登录" if registries|selectattr("0","equalto","docker.io")|selectattr("2")|list else "匿名访问"}} · 保存后将重新检测相关镜像。令牌不会回显。</p>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{session.csrf}}">
+      <input type="hidden" name="host" value="docker.io">
+      <label>Docker ID<input name="username" autocomplete="username" required placeholder="Docker Hub 用户名"></label>
+      <label>个人访问令牌<input type="password" name="secret" autocomplete="new-password" required placeholder="建议使用只读令牌"></label>
+      <div class="actions"><button class="primary">验证并保存</button><a class="btn" href="https://app.docker.com/settings/personal-access-tokens" target="_blank" rel="noopener noreferrer">创建访问令牌 ↗</a></div>
+    </form>
+  </section>
   <div class="project-detail-grid">
     <section class="detail-panel">
-      <h2>添加或更新仓库</h2>
+      <h2>GHCR 与私有仓库</h2>
       <form method="post" data-compose-confirm="">
         <input type="hidden" name="csrf" value="{{session.csrf}}">
         <label>仓库主机<input name="host" placeholder="registry.example.com:5000" required></label>
@@ -40,9 +51,9 @@
           <button class="danger">移除</button>
         </form>
       </div>
-      {% else %}<p class="meta">暂无私有仓库设置。</p>{% endfor %}
+      {% else %}<p class="meta">暂无仓库认证记录。</p>{% endfor %}
     </section>
   </div>
-</main>
+</main></div>
 </body>
 </html>

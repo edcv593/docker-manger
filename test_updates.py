@@ -32,7 +32,7 @@ class TestUpdates(unittest.TestCase):
                            {"name":"ubuntu-7.4.4"},{"name":"ubuntu-7.4.10-rc1"},
                            {"name":"alpine-7.4.18"},
                            {"name":"ubuntu-7.4.20","images":[{"os":"linux","architecture":"arm64"}]}]}
-        with patch("updates.urlopen",return_value=BytesIO(json.dumps(data).encode())):
+        with patch("updates.dockerhub.read",return_value=data):
             tags, _ = version_tags("zabbix/zabbix-java-gateway:ubuntu-7.4.5", self.image)
         self.assertEqual(tags, ["ubuntu-7.4.12", "ubuntu-7.4.9"])
     def test_private_registry_uses_https_auth_and_blocks_cross_host_paging(self):
@@ -68,3 +68,35 @@ class TestUpdates(unittest.TestCase):
         entry["Descriptor"]["platform"]["variant"] = "v9"
         with self.assertRaises(ValueError):
             config_digest([entry, attestation], image)
+    def test_hub_platform_and_authenticated_cache(self):
+        import dockerhub
+        dockerhub.clear()
+        self.addCleanup(dockerhub.clear)
+        local="sha256:"+"b"*64
+        image=SimpleNamespace(id="sha256:index",attrs={"Architecture":"arm64","Os":"linux","Variant":"v8",
+            "Descriptor":{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"sha256:index"}})
+        with patch("dockerhub.docker.auth.load_config") as auth, patch("dockerhub.requests.post") as login, patch("dockerhub.requests.get") as get:
+            auth.return_value.resolve_authconfig.return_value={"username":"demo","password":"pat"}
+            login.return_value.status_code=200
+            login.return_value.json.return_value={"access_token":"test"}
+            get.return_value.status_code=200
+            get.return_value.json.return_value={"digest":"sha256:other","images":[{"os":"linux","architecture":"arm64","digest":local}]}
+            for ref in ["redis:alpine","docker.io/library/redis:alpine"]:
+                self.assertEqual(dockerhub.compare(ref,image,lambda *a,**k:local)[0],"已是当前版本")
+            get.assert_called_once()
+            self.assertEqual(get.call_args.kwargs["headers"]["Authorization"],"Bearer test")
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
+            self.assertIsNone(dockerhub.compare("ghcr.io/demo/a:1",image,None))
+            self.assertEqual(check(SimpleNamespace(),"docker-manger-local:test")[0],"本地镜像")
+
+    def test_hub_backoff(self):
+        import dockerhub
+        dockerhub.clear()
+        self.addCleanup(dockerhub.clear)
+        with patch("dockerhub.bearer",return_value=""),patch("dockerhub.requests.get") as get:
+            get.return_value.status_code=429
+            get.return_value.headers={"Retry-After":"120"}
+            for tag in ("1","2"):
+                with self.assertRaisesRegex(RuntimeError,"429"):
+                    dockerhub.read("https://hub.docker.com/v2/namespaces/library/repositories/demo/tags/"+tag)
+            get.assert_called_once()

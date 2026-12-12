@@ -3,7 +3,7 @@ import json
 import os
 import re
 from urllib.parse import urlencode
-from urllib.request import urlopen
+import dockerhub
 import subprocess
 from registries import registry_tags
 
@@ -46,6 +46,14 @@ def config_digest(manifest, image):
 
 
 def remote_config_digest(reference, platform):
+    # Preview and application pin the same platform manifest, never the multi-arch index.
+    digest=dockerhub.platform_digest(reference,platform,fresh=True)
+    if digest:
+        return digest
+    return cli_config_digest(reference,platform)
+
+
+def cli_config_digest(reference,platform):
     manifest = json.loads(cli(["manifest", "inspect", "--verbose", reference], timeout=20))
     return config_digest(manifest, platform)
 
@@ -54,8 +62,14 @@ def check(container, reference=None):
     ref = reference or container.attrs["Config"]["Image"]
     if ref.startswith("sha256:") or "@" in ref:
         return "固定摘要", ""
+    if ref.startswith(("docker-manger-local:","docker-manger-rollback/")):
+        return "本地镜像", ""
     image = container.image
-    remote = remote_config_digest(ref, image.attrs)
+    # Deployment verification uses an image-only wrapper and must bypass the metadata cache.
+    fast=dockerhub.compare(ref,image,cli,fresh=not hasattr(container,"attrs"))
+    if fast:
+        return fast
+    remote = cli_config_digest(ref, image.attrs)
     local = image.id
     descriptor = image.attrs.get("Descriptor") or {}
     if descriptor.get("digest") == local and descriptor.get("mediaType") in {
@@ -76,9 +90,9 @@ def check_error(error):
         return "查询镜像仓库超时"
     if any(word in message for word in ("429", "toomanyrequests", "rate limit")):
         return "镜像仓库限制请求频率"
-    if any(word in message for word in ("unauthorized", "denied", "forbidden", "authentication")):
+    if any(word in message for word in ("401", "403", "unauthorized", "denied", "forbidden", "authentication")):
         return "镜像仓库拒绝访问，请检查仓库认证"
-    if any(word in message for word in ("manifest unknown", "not found", "no such manifest")):
+    if any(word in message for word in ("404", "manifest unknown", "not found", "no such manifest")):
         return "镜像或标签不存在"
     if isinstance(error, ValueError) and "匹配平台" in str(error):
         return str(error)
@@ -118,8 +132,7 @@ def version_tags(reference, platform, available_registries=None):
         endpoint = "https://hub.docker.com/v2/namespaces/{}/repositories/{}/tags".format(*components)
         for page in range(1, 4):
             query = urlencode({"page":page, "page_size":100, **({"name":prefix} if prefix else {})})
-            with urlopen(endpoint+"?"+query, timeout=8) as response:
-                data = json.load(response)
+            data = dockerhub.read(endpoint+"?"+query,ttl=3600)
             entries.extend(data.get("results", []))
             if not data.get("next"):
                 break

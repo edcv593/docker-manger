@@ -1,0 +1,26 @@
+.shell{display:grid;grid-template-columns:222px minmax(0,1fr);min-height:100vh}
+.shell>.rail{box-sizing:border-box;position:sticky;top:0;align-self:start;height:100vh;overflow:auto;padding:24px 14px;background:#111c31;color:#c5cfe2;font:500 14px/1.5 system-ui,"Microsoft YaHei",sans-serif;z-index:4}
+.rail a.brand,.rail a.nav{display:flex;align-items:center;text-decoration:none;gap:12px;white-space:nowrap;margin:3px 0}
+.rail a.brand{color:#fff;font-size:17px;font-weight:740;padding:0 4px;margin-bottom:30px;gap:9px}
+.rail .brand svg{width:34px;height:34px}
+.rail .rail-group{color:#8f9fb9;letter-spacing:.1em;font-size:12px;margin:24px 13px 8px}
+.rail a.nav{padding:12px 14px;color:inherit;font-size:14px;border-radius:10px;transition:background .15s}
+.rail .nav svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.rail a.nav:hover{color:white;background:#20304a}
+.rail a.nav.active{background:#304572;color:#fff;box-shadow:inset 3px 0 #91aeff}
+.rail a.nav.active svg{color:#abc4ff}
+.shell>main{min-width:0}
+.shell>main.ops{width:100%;max-width:1650px;margin:0 auto;padding:30px clamp(20px,4vw,56px) 60px}
+.shell>main.project-detail{width:100%;padding-inline:clamp(20px,4vw,56px)}
+.ops .control{font-size:14px;color:#3859b0;font-weight:550}
+.ops .frequency{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ops .frequency select{background:#fff}
+@media(max-width:900px){
+.shell{display:block}
+.shell>.rail{position:static;display:flex;flex-wrap:nowrap;align-items:center;gap:3px;padding:9px 12px;overflow-x:auto;height:auto}
+.rail .rail-group,.rail a.brand{display:none}
+.rail a.nav{flex-shrink:0;font-size:13px;gap:6px;padding:9px}
+.rail a.nav.active{box-shadow:inset 0 -2px #91aeff}
+.rail .nav svg{width:16px;height:16px}
+.shell>main.ops,.shell>main.project-detail{padding:20px 14px 50px}
+}

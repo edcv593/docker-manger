@@ -1,0 +1,271 @@
+"""Update jobs run serially in the panel's single Gunicorn worker."""
+import json
+import sqlite3
+import threading
+import time
+import uuid
+from hashlib import sha256
+from flask import abort, jsonify, render_template, request, session
+from itsdangerous import BadData
+import yaml
+import takeover
+import discovery
+import delivery
+
+busy = threading.Lock()
+local = threading.local()
+
+
+def stage(message):
+    if getattr(local, "report", None):
+        local.report(message)
+
+
+def reason(error):
+    text = str(error).lower()
+    for words, label in [
+        (("unhealthy", "healthcheck"), "容器健康检查未通过"),
+        (("exited", "exit code", "stopped"), "容器启动后退出，请检查启动命令和日志"),
+        (("port is already allocated", "address already in use"), "宿主机端口已占用"),
+        (("timeout", "timed out"), "操作超时"),
+        (("no space left",), "磁盘空间不足"),
+        (("denied", "unauthorized"), "仓库或文件访问被拒绝"),
+        (("manifest unknown", "not found"), "镜像或标签不存在"),
+        (("摘要",), "拉取结果与预览摘要不一致"),
+    ]:
+        if any(word in text for word in words):
+            return label
+    return "Docker 操作失败，请检查服务日志和仓库连接"
+
+
+def checkpoint(conn, project):
+    adopted = takeover.entry(conn,project)
+    if adopted and adopted[4]:
+        return sha256(json.dumps(adopted).encode()).hexdigest()
+    row = conn.execute("SELECT rollback_spec,rollback_source,spec FROM stack_updates JOIN managed USING(project) WHERE project=?", (project,)).fetchone()
+    if row and row[0]:
+        return sha256(json.dumps(row).encode()).hexdigest()
+    return ""
+
+
+def record_external(m, conn, project, action, message, title):
+    """Include actions started on project pages or by the scheduler."""
+    if getattr(local,"report",None):
+        return
+    ok = message in ("更新完成","回滚完成")
+    if action == "scheduled" and not ok and "失败" not in message:
+        return
+    point = checkpoint(conn,project) if message in ("更新完成","恢复失败") else ""
+    with sqlite3.connect(m.data / "update-jobs.sqlite", factory=m.Connection) as db:
+        db.execute("INSERT INTO jobs(batch,project,action,changes,started,status,message,point) VALUES(?,?,?,?,?,?,?,?)",
+                   (uuid.uuid4().hex,project,"回滚" if action=="rollback" else "更新",
+                    ("定时任务" if action=="scheduled" else "项目操作")+" · "+title,
+                    int(time.time()),"成功" if ok else "无需更新" if "当前版本" in message else "失败",message,point))
+
+
+def register(m):
+    app = m.app
+
+    def history():
+        db = sqlite3.connect(m.data / "update-jobs.sqlite", factory=m.Connection)
+        db.row_factory = sqlite3.Row
+        return db
+
+    with history() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS jobs(
+            id INTEGER PRIMARY KEY,batch TEXT,project TEXT,action TEXT,changes TEXT,
+            started INTEGER,status TEXT,message TEXT,point TEXT DEFAULT '',delivery TEXT DEFAULT '')""")
+        db.execute("UPDATE jobs SET status='失败',message='面板重启，操作结果待核实，请检查项目状态' WHERE status IN ('等待','进行中')")
+
+    @app.post("/update-center/adopt")
+    def adopt():
+        cid = request.form["id"]
+        engine = m.docker.from_env()
+        try:
+            with m.operations, m.status_db() as conn:
+                c = engine.containers.get(cid)
+                if c.id!=cid or m.managed_project(conn,c):
+                    abort(409,"容器已变化或已有托管项目")
+                limit = takeover.blocked(c)
+                if limit:
+                    abort(409,limit)
+                if conn.execute("SELECT 1 FROM adopted WHERE cid=? OR name=?",(cid,c.name)).fetchone():
+                    abort(409,"容器已接管或同名容器已被替换")
+                project = "adopt-"+cid[:20]
+                conn.execute("INSERT INTO adopted(project,cid,name,ref) VALUES(?,?,?,?)",
+                             (project,cid,c.name,c.attrs["Config"]["Image"]))
+            return jsonify(project=project)
+        finally:
+            engine.close()
+
+    @app.get("/update-center")
+    def overview():
+        engine = m.docker.from_env()
+        rows = []
+        try:
+            with m.status_db() as conn:
+                specs = dict(conn.execute("SELECT project,spec FROM managed"))
+                locked = {p for p, in conn.execute("SELECT project FROM stack_updates WHERE mode='locked'")}
+                policies = dict(conn.execute("SELECT name,mode FROM policies"))
+                adopted = {cid:(p,r) for cid,p,r in conn.execute("SELECT cid,project,ref FROM adopted")}
+                for c in engine.containers.list(all=True):
+                    p = c.labels.get("com.docker.compose.project", "")
+                    s = c.labels.get("com.docker.compose.service", "")
+                    ref = c.attrs["Config"]["Image"]
+                    source = specs.get(p)
+                    owned = source and s in yaml.safe_load(source)["services"] and c.labels.get("com.docker.compose.oneoff","").lower() != "true"
+                    limit = ""
+                    native = c.id in adopted and not source
+                    if native:
+                        p,ref = adopted[c.id]
+                        s = "container"
+                        limit = "已锁定" if policies.get(c.name)=="locked" else takeover.blocked(c)
+                    elif not owned:
+                        limit = "项目内其他服务" if source else takeover.blocked(c) or "未托管"
+                    else:
+                        ref = yaml.safe_load(source)["services"][s]["image"]
+                        if p in locked or policies.get(c.name) == "locked":
+                            limit = "已锁定"
+                        elif c.status != "running":
+                            limit = "未运行"
+                    rows.append(dict(name=c.name, project=p, service=s, ref=ref, limit=limit, id=c.id, native=native))
+        finally:
+            engine.close()
+        return render_template("updates.html", rows=sorted(rows,key=lambda r:r["name"]),
+                               telegram=bool(m.telegram_config()), revision=m.panel_revision)
+
+    @app.post("/update-center/check")
+    def scan():
+        engine = m.docker.from_env()
+        try:
+            c = engine.containers.get(request.form["id"])
+            ref = c.attrs["Config"]["Image"]
+            with m.status_db() as conn:
+                managed = m.managed_project(conn, c)
+                if managed:
+                    service = c.labels.get("com.docker.compose.service")
+                    ref = yaml.safe_load(managed[2])["services"].get(service, {}).get("image",ref)
+                adopted = conn.execute("SELECT ref FROM adopted WHERE cid=?",(c.id,)).fetchone()
+                if adopted and not managed:
+                    ref = adopted[0]
+                registries = dict(conn.execute("SELECT host,token_host FROM registry_settings"))
+            if ref != request.form["ref"]:
+                abort(409, "镜像已变化，请刷新页面")
+            with discovery.manual_locks[hash(c.id)%16]:
+                with m.status_db() as conn:
+                    old=discovery.cache(conn).get(c.id)
+                if old and old[0]==ref and time.time()-old[1]<60:
+                    return jsonify(**old[2],stamp=old[1])
+                result=discovery.resolve(m,c,ref,registries)
+                discovery.save(m,c,ref,result)
+            return jsonify(**result)
+        finally:
+            engine.close()
+
+    @app.get("/update-center/history")
+    def jobs():
+        with history() as db, m.status_db() as conn:
+            records = [dict(r) for r in db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 200")]
+            for r in records:
+                point = r.pop("point")
+                r["rollback"] = bool(point and point == checkpoint(conn, r["project"]))
+        return jsonify(jobs=records, busy=busy.locked())
+
+    def run(items):
+        try:
+            for job, project, plan, point in items:
+                def report(msg):
+                    with history() as db:
+                        db.execute("UPDATE jobs SET status='进行中',message=? WHERE id=?", (msg,job))
+                local.report = report
+                engine = None
+                new_point = ""
+                try:
+                    report("等待项目操作锁")
+                    with m.operations, m.status_db() as conn:
+                        engine = m.docker.from_env()
+                        before = checkpoint(conn, project)
+                        report("核对项目和镜像摘要")
+                        if point and before != point:
+                            message = "回滚点已变化，请刷新后重试"
+                        else:
+                            action = "rollback" if point else "upgrade"
+                            if takeover.entry(conn,project):
+                                message = takeover.update(m,conn,engine,project,plan)
+                            else:
+                                message = m.stack_action(conn, engine, project, action, plan=plan)
+                            after = checkpoint(conn, project)
+                            if after and after != before and message in ("更新完成","恢复失败"):
+                                new_point = after
+                except Exception as error:
+                    message = reason(error)
+                finally:
+                    local.report = None
+                    if engine:
+                        engine.close()
+                ok = message in ("更新完成","回滚完成")
+                try:
+                    with history() as db:
+                        info=db.execute("SELECT changes,started,action FROM jobs WHERE id=?",(job,)).fetchone()
+                    event="failure" if not ok else "rollback" if point else "complete"
+                    detail=(f"项目  {project}\n操作  {info['action']} · #{job}\n{info['changes']}\n"
+                            f"结果  {message}\n耗时  {int(time.time())-info['started']} 秒")
+                    if new_point:
+                        detail+="\n可在更新中心回滚"
+                    results=delivery.send(m,event,detail)
+                    report_text=" · ".join(delivery.CHANNELS[k]+(" 已发送" if v else " 失败") for k,v in results.items()) or "未订阅通知"
+                except Exception:
+                    report_text="通知发送失败"
+                with history() as db:
+                    db.execute("UPDATE jobs SET status=?,message=?,point=?,delivery=? WHERE id=?",
+                               ("成功" if ok else "失败",message,new_point,report_text,job))
+        finally:
+            busy.release()
+
+    @app.post("/update-center/submit")
+    def submit():
+        plans = request.form.getlist("plan")
+        rollback = request.form.get("rollback")
+        if bool(plans) == bool(rollback) or len(plans)>100:
+            abort(400)
+        batch = uuid.uuid4().hex
+        items = []
+        if not busy.acquire(False):
+            abort(409, "上一批操作仍在执行")
+        try:
+            with history() as db, m.status_db() as conn:
+                if rollback:
+                    row = db.execute("SELECT project,point FROM jobs WHERE id=?", (rollback,)).fetchone()
+                    if not row or not row["point"] or checkpoint(conn,row["project"]) != row["point"]:
+                        abort(409, "回滚点已失效")
+                    items.append((row["project"],None,row["point"],"恢复上次镜像及配置"))
+                seen = set()
+                for token in plans:
+                    try:
+                        plan = m.preview_serializer().loads(token,max_age=900)
+                    except BadData:
+                        abort(409, "预览已失效，请重新预览")
+                    p = plan["project"]
+                    if plan["csrf"] != session["csrf"] or p in seen:
+                        abort(409)
+                    seen.add(p)
+                    row = conn.execute("SELECT spec FROM managed WHERE project=?", (p,)).fetchone()
+                    if not row and takeover.entry(conn,p):
+                        row = (takeover.source(takeover.entry(conn,p)),)
+                    if not row or sha256(row[0].encode()).hexdigest()!=plan["base"]:
+                        abort(409, "项目配置已变化")
+                    refs = yaml.safe_load(row[0])["services"]
+                    targets = yaml.safe_load(m.image_spec(row[0],plan["tags"]))["services"]
+                    changes = " · ".join(f"{s} {refs[s]['image']} → {targets[s]['image']} ({plan['digests'][s][:19]})" for s in plan["tags"])
+                    items.append((p,plan,"",changes))
+                queue = []
+                for p,plan,point,changes in items:
+                    key = db.execute("INSERT INTO jobs(batch,project,action,changes,started,status,message) VALUES(?,?,?,?,?,'等待','已排队')",
+                                     (batch,p,"回滚" if point else "更新",changes,int(time.time()))).lastrowid
+                    queue.append((key,p,plan,point))
+            threading.Thread(target=run,args=(queue,),daemon=True).start()
+        except Exception:
+            busy.release()
+            raise
+        return jsonify(batch=batch),202
+

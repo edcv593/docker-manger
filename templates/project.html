@@ -11,9 +11,9 @@
   <script defer src="{{url_for('static',filename='project.js',v=panel_revision)}}"></script>
 </head>
 <body>
-<main class="project-detail">
+<div class="shell">{% include '_sidebar.html' %}<main class="project-detail">
   <div class="project-heading">
-    <a class="project-back" href="{{url_for('home',_anchor='workbench')}}">← 工作台</a>
+    <a class="project-back" href="{{url_for('home',_anchor='workbench')}}">← 项目与容器</a>
     <h1>{{project}}</h1>
     <span class="meta">{{containers|length}} 个容器{% if managed %} · 面板管理{% endif %}</span>
   </div>
@@ -173,6 +173,6 @@
       <button type="button" data-terminal-key="interrupt">Ctrl+C</button>
     </div>
   </dialog>
-</main>
+</main></div>
 </body>
 </html>

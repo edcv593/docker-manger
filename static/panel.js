@@ -1,6 +1,6 @@
 "use strict";
 
-const labels = { installed: "已安装", store: "应用商店", workbench: "工作台" };
+const labels = { installed: "我的应用", store: "应用商店", workbench: "项目与容器" };
 const PAGE_SIZE = 24;
 const confirmations = {
   "/containers/stop": ["确认停止容器", "停止后，这个容器提供的服务会中断。"],
@@ -202,6 +202,7 @@ async function submit(event) {
       [...document.querySelectorAll(".workbench-services[open]")].map(details => details.dataset.project)
     );
     document.querySelector(".shell").replaceWith(shell);
+    shell.querySelectorAll('[name="auto_ports"]').forEach(toggle=>switchPorts(toggle));
     for (const details of document.querySelectorAll(".workbench-services")) {
       details.open = expandedProjects.has(details.dataset.project);
     }
@@ -284,3 +285,17 @@ render();
 flashFeedback();
 const initialURL = new URL(location.href);
 if (openRequestedDialog(initialURL)) history.replaceState(null, "", location.pathname + "#store");
+
+function switchPorts(toggle){
+  const form=toggle.form;
+  for(const input of form.querySelectorAll('input[name="port"],input[name^="port_"]')){
+    input.disabled=toggle.checked;
+    if(toggle.checked){input.dataset.prev=input.value;input.value="";input.placeholder="随机空闲端口"}
+    else input.value=input.dataset.prev||input.defaultValue;
+  }
+  for(const el of form.querySelectorAll("[data-port-mapping]")){
+    el.textContent=el.dataset.portMapping.replaceAll("$"+"{APP_PORT}",toggle.checked?"自动":form.elements.port.value);
+  }
+}
+document.querySelectorAll('[name="auto_ports"]').forEach(toggle=>switchPorts(toggle));
+document.addEventListener("change",e=>{if(e.target.name==="auto_ports")switchPorts(e.target)});

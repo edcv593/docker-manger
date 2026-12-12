@@ -1,0 +1,199 @@
+"""ID-bound Docker Engine updates. Never persist inspected environment values."""
+import copy
+import hashlib
+import json
+import socket
+import time
+import uuid
+
+import yaml
+
+
+def schema(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS adopted(
+        project TEXT PRIMARY KEY, cid TEXT UNIQUE NOT NULL, name TEXT UNIQUE NOT NULL,
+        ref TEXT NOT NULL, previous TEXT, pin TEXT, pinned_id TEXT, stamp TEXT)""")
+
+
+def entry(conn, project):
+    return conn.execute("SELECT cid,name,ref,previous,pin,pinned_id,stamp FROM adopted WHERE project=?", (project,)).fetchone()
+
+
+def source(row):
+    return yaml.safe_dump({"services":{"container":{"image":row[2]}},"x-container-id":row[0]})
+
+
+def blocked(c):
+    a = c.attrs
+    h = a["HostConfig"]
+    if c.id.startswith(socket.gethostname()) or c.name.startswith("dm-rescue-"):
+        return "面板或临时恢复容器"
+    if c.status != "running" or a["State"].get("Paused"):
+        return "仅可接管运行中的容器"
+    if c.labels.get("com.docker.swarm.service.id") or c.labels.get("io.kubernetes.pod.name"):
+        return "由集群编排器管理"
+    if h.get("AutoRemove") or h.get("Privileged") or h.get("VolumesFrom") or h.get("Links"):
+        return "临时、特权或外部依赖容器不支持接管"
+    if any(str(h.get(k,"")).startswith("container:") for k in ("NetworkMode","IpcMode","PidMode","UTSMode")):
+        return "共享其他容器命名空间"
+    if any(x.get("Type") not in ("bind","volume","tmpfs") or
+           x.get("Source","").endswith("/docker.sock") or
+           (x.get("RW") and x.get("Source") in ("/","/var/run","/run","/var/lib/docker"))
+           for x in a.get("Mounts",[])):
+        return "挂载不适合自动迁移"
+    if any(x.get("Links") for x in a["NetworkSettings"]["Networks"].values()):
+        return "存在外部网络链接"
+    if "@" in a["Config"]["Image"] or a["Config"]["Image"].startswith("sha256:"):
+        return "固定镜像摘要"
+    return ""
+
+
+def networks(a):
+    result = {}
+    for name, endpoint in a["NetworkSettings"]["Networks"].items():
+        settings = {k:endpoint[k] for k in ("IPAMConfig","DriverOpts","GwPriority") if endpoint.get(k)}
+        aliases = [v for v in (endpoint.get("Aliases") or []) if v not in (a["Id"],a["Id"][:12])]
+        if aliases and name not in ("bridge","none","host"):
+            settings["Aliases"] = sorted(aliases)
+        result[name] = settings
+    return result
+
+
+def signature(a):
+    mounts = sorted((v["Type"],v.get("Name") or v.get("Source"),v["Destination"],v["RW"],v.get("Propagation"))
+                    for v in a["Mounts"])
+    ports = {k:sorted((v["HostIp"],v["HostPort"]) for v in values)
+             for k,values in a["NetworkSettings"]["Ports"].items() if values}
+    return [mounts,ports,networks(a),a["HostConfig"]["NetworkMode"],a["HostConfig"]["RestartPolicy"]]
+
+
+def config(a, image):
+    cfg = copy.deepcopy(a["Config"])
+    h = copy.deepcopy(a["HostConfig"])
+    cfg["Image"] = image
+    # Pin dynamically allocated host ports, including separate IPv4 / IPv6 bindings.
+    h["PublishAllPorts"] = False
+    h["PortBindings"] = {k:v for k,v in a["NetworkSettings"]["Ports"].items() if v}
+    explicit = {v["Target"]:v for v in h.get("Mounts") or []}
+    binds = list(h.get("Binds") or [])
+    for mount in a["Mounts"]:
+        if mount["Type"]!="volume":
+            continue
+        dst = mount["Destination"]
+        if dst in explicit:
+            explicit[dst]["Source"] = mount["Name"]
+        elif not any(v.startswith(mount["Name"]+":"+dst+":") or v==mount["Name"]+":"+dst for v in binds):
+            binds.append(mount["Name"]+":"+dst+(":rw" if mount["RW"] else ":ro"))
+    h["Binds"] = binds
+    cfg["HostConfig"] = h
+    cfg["NetworkingConfig"] = {"EndpointsConfig":networks(a)}
+    return cfg
+
+
+def fingerprint(c):
+    return hashlib.sha256(json.dumps(config(c.attrs,c.attrs["Config"]["Image"]),sort_keys=True).encode()).hexdigest()
+
+
+def ready(c):
+    for i in range(90):
+        time.sleep(1)
+        c.reload()
+        state = c.attrs["State"]
+        health = state.get("Health",{}).get("Status","healthy")
+        if c.status!="running" or c.attrs.get("RestartCount",0):
+            raise RuntimeError("exited")
+        if health=="unhealthy":
+            raise RuntimeError("unhealthy")
+        if i>=3 and health=="healthy":
+            return
+    raise RuntimeError("healthcheck timeout")
+
+
+def update(m, conn, engine, project, plan):
+    from update_center import stage, reason
+    row = entry(conn,project)
+    cid,name,ref,previous,pin,pinned_id,stamp = row
+    c = engine.containers.get(cid)
+    if c.name!=name or blocked(c) or m.managed_project(conn,c):
+        return "容器状态或归属已变化，已取消操作"
+    if conn.execute("SELECT 1 FROM policies WHERE name=? AND mode='locked'",(name,)).fetchone():
+        return "容器已锁定"
+    snap = fingerprint(c)
+    if plan:
+        if (plan["base"]!=hashlib.sha256(source(row).encode()).hexdigest() or
+                plan["ids"]!={"container":cid} or plan.get("inspect")!=snap):
+            return "容器配置已变化，请重新预览"
+        target = yaml.safe_load(m.image_spec(source(row),plan["tags"]))["services"]["container"]["image"]
+        stage("拉取镜像并核对摘要")
+        m.cli(["pull",target],timeout=300)
+        image = engine.images.get(target)
+        state,digest = m.check(m.SimpleNamespace(image=image),target)
+        if state!="已是当前版本" or digest!=plan["digests"]["container"]:
+            return "目标摘要变化，请重新预览"
+    else:
+        if not pin or stamp!=snap:
+            return "回滚点失效或容器配置已改变"
+        target = pin
+        image = engine.images.get(pin)
+        if image.id!=pinned_id:
+            return "回滚镜像已改变，已取消操作"
+    a = c.attrs
+    cfg = config(a,target)
+    targets = {}
+    for v in a["Mounts"]:
+        if v["Type"] in ("bind","volume") and v["RW"]:
+            src = v.get("Name") or v["Source"]
+            if "," in src or src=="/":
+                return "无法安全备份挂载目录"
+            targets[(v["Type"],src)] = {"type":v["Type"],"source":src}
+    c.reload()
+    if c.status!="running" or snap!=fingerprint(c):
+        return "容器配置已变化，取消切换"
+    keep = "docker-manger-rollback/"+uuid.uuid4().hex+":saved"
+    if plan and not c.image.tag(keep):
+        return "无法保留原镜像"
+    rescue = "dm-rescue-"+uuid.uuid4().hex
+    created = None
+    stage("停止原容器并备份可写挂载")
+    try:
+        c.stop(timeout=30)
+        m.record_snapshot(conn,engine,project,m.backup_root(project),list(targets.values()),None,"","镜像更新前")
+        stage("重建容器并检查端口、网络与挂载")
+        c.rename(rescue)
+        created = engine.api.create_container_from_config(cfg,name=name)["Id"]
+        fresh = engine.containers.get(created)
+        fresh.start()
+        ready(fresh)
+        if signature(fresh.attrs)!=signature(a) or fresh.attrs["Image"]!=image.id:
+            raise RuntimeError("config mismatch")
+        env = set(fresh.attrs["Config"]["Env"] or [])
+        if not set(a["Config"]["Env"] or []).issubset(env):
+            raise RuntimeError("config mismatch")
+        conn.execute("UPDATE adopted SET cid=?,ref=?,previous=?,pin=?,pinned_id=?,stamp=? WHERE project=?",
+                     (created,target if plan else previous,ref if plan else None,keep if plan else None,
+                      a["Image"] if plan else None,fingerprint(fresh),project))
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        stage("恢复原容器")
+        try:
+            if created:
+                engine.api.remove_container(created,force=True,v=False)
+            c.reload()
+            if c.name==rescue:
+                c.rename(name)
+            if c.status!="running":
+                c.start()
+            c.reload()
+            if c.status!="running":
+                raise RuntimeError("exited")
+        except Exception:
+            return "恢复失败，请检查原容器 "+cid[:12]
+        detail = "运行配置与原容器不一致" if str(exc)=="config mismatch" else reason(exc)
+        return ("更新" if plan else "回滚")+"失败，已自动恢复原容器 · "+detail
+    try:
+        c.remove(v=False)
+    except Exception:
+        m.app.logger.warning("旧容器清理待处理 %s",cid[:12])
+    return "更新完成" if plan else "回滚完成"
+

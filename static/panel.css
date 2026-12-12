@@ -430,3 +430,5 @@ dialog a:not(.btn) { text-decoration: underline; color: var(--accent); }
 @media(max-width:640px) { .image-plan-row { grid-template-columns:repeat(2,minmax(0,1fr)); } .image-plan-row > div { grid-column:1/-1; } }
 
 @media (max-width:520px) { .bench-header:has(.actions) { flex-wrap:wrap; } }
+
+@media(max-width:760px){.shell aside{overflow-x:auto;flex-wrap:nowrap}.shell aside .nav{white-space:nowrap;flex-shrink:0}}

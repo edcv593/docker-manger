@@ -17,6 +17,13 @@ from urllib.parse import urlsplit
 from werkzeug.exceptions import HTTPException
 
 import docker
+import sys
+import update_center as hub
+import takeover
+import ports as host_ports
+import delivery
+import discovery
+import dockerhub
 from itsdangerous import BadData, URLSafeTimedSerializer
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from registries import parse_registry_host
@@ -25,7 +32,7 @@ from online_store import catalog_category, catalog_index, catalog_metadata, conf
 app = Flask(__name__)
 panel_revision = sha256(b"".join(
     (Path(__file__).parent / "static" / name).read_bytes()
-    for name in ("panel.css", "panel.js", "project.js")
+    for name in ("panel.css", "panel.js", "project.js","updates.js","updates.css","sidebar.css")
 )).hexdigest()[:12]
 BACKUP_BUNDLE_LIMIT = int(os.getenv("BACKUP_UPLOAD_LIMIT_BYTES", str(1024**3)))
 app.config["MAX_CONTENT_LENGTH"] = BACKUP_BUNDLE_LIMIT + 1048576
@@ -766,21 +773,6 @@ def install(key):
         abort(404)
     meta, spec, _ = entry
 
-    port = request.form["port"]
-    if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
-        abort(400)
-    if meta.get("stack"):
-        try:
-            spec = configured_stack(meta, yaml.safe_load(spec), request.form, int(port),
-                                    os.getenv("APP_BIND_IP") or "127.0.0.1")
-        except ValueError as error:
-            abort(400, str(error))
-    elif meta.get("target"):
-        try:
-            spec = configured_spec(meta, yaml.safe_load(spec), request.form, int(port),
-                                   os.getenv("APP_BIND_IP") or "127.0.0.1")
-        except ValueError as error:
-            abort(400, str(error))
     with operations, status_db() as conn:
         project = "center-" + key
         existing = conn.execute("SELECT 1 FROM managed WHERE project=?", (project,)).fetchone()
@@ -790,14 +782,33 @@ def install(key):
         try:
             if client.containers.list(all=True, filters={"label":"com.docker.compose.project="+project}):
                 abort(409)
+            used = host_ports.reserved(client,conn)
         finally:
             client.close()
-        try:
-            deploy(project, int(port), spec, pull=False)
-        except (RuntimeError, OSError):
-            abort(409, "部署未完成。请检查端口是否占用、镜像是否可拉取，以及容器工作台的状态。")
-        conn.execute("INSERT INTO managed VALUES(?,?,?)",(project,int(port),spec))
-    flash("应用安装完成。可以从商店打开。", "success")
+        count = len(meta.get("endpoints",[])) or 1
+        bind = os.getenv("APP_BIND_IP") or "127.0.0.1"
+        for attempt in range(4):
+            try:
+                fields = host_ports.assign(request.form,count,used)
+                port = int(fields["port"])
+                resolved = spec
+                if meta.get("stack"):
+                    resolved = configured_stack(meta,yaml.safe_load(spec),fields,port,bind)
+                elif meta.get("target"):
+                    resolved = configured_spec(meta,yaml.safe_load(spec),fields,port,bind)
+            except ValueError as error:
+                abort(400,str(error))
+            try:
+                deploy(project, port, resolved, pull=False)
+                break
+            except (RuntimeError, OSError) as error:
+                if request.form.get("auto_ports")=="1" and attempt<3 and any(
+                        word in str(error).lower() for word in ("port is already allocated","address already in use","failed to bind host port")):
+                    continue
+                abort(409,"部署未完成，请检查端口、镜像及工作台中的容器状态。")
+        conn.execute("INSERT INTO managed VALUES(?,?,?)",(project,port,resolved))
+    assigned = "、".join(fields["port" if not i else "port_"+str(i)] for i in range(count))
+    flash("应用安装完成，宿主机端口为 "+assigned, "success")
     return redirect("/#store")
 import threading
 import time
@@ -834,6 +845,7 @@ def status_db():
     CREATE TABLE IF NOT EXISTS policies(name TEXT PRIMARY KEY, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS checks(name TEXT PRIMARY KEY, state TEXT, detail TEXT, successful INTEGER, notified TEXT);
     """)
+    takeover.schema(conn)
     return conn
 
 
@@ -850,6 +862,7 @@ def deploy(project, port, spec, pull, offline=False, remove_orphans=False, selec
         args = ["compose", "-p", project, "-f", str(file)]
         cli(args + ["config", "--quiet"], port=port, timeout=30)
         if pull:
+            hub.stage("拉取选中的镜像")
             cli(args + ["pull", *selected], port=port, timeout=300)
         if expected:
             client = docker.from_env()
@@ -870,21 +883,66 @@ def deploy(project, port, spec, pull, offline=False, remove_orphans=False, selec
             up += ["--pull", "never"]
         if selected:
             up += ["--no-deps", *selected]
+        hub.stage("重建服务并等待就绪" if not offline else "恢复原镜像并等待就绪")
         cli(up, port=port, timeout=300)
 
 
-def notify(message):
-    endpoints = []
-    if os.getenv("UPDATE_WEBHOOK"):
-        endpoints.append((os.environ["UPDATE_WEBHOOK"], {"text": message}))
+def telegram_config():
     if os.getenv("TELEGRAM_TOKEN") and os.getenv("TELEGRAM_CHAT_ID"):
-        endpoints.append(("https://api.telegram.org/bot" + os.environ["TELEGRAM_TOKEN"] + "/sendMessage",
-                          {"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": message}))
-    for url, payload in endpoints:
-        req = Request(url, data=json.dumps(payload).encode(), headers={"Content-Type":"application/json"})
-        with urlopen(req, timeout=10) as response:
-            response.read(1024)
-    return bool(endpoints)
+        return [os.environ["TELEGRAM_TOKEN"], os.environ["TELEGRAM_CHAT_ID"]]
+    path = data / "telegram.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def send_telegram(message):
+    config = telegram_config()
+    if not config:
+        return False
+    token, chat = config
+    req = Request("https://api.telegram.org/bot"+token+"/sendMessage",
+                  data=json.dumps({"chat_id":chat,"text":message}).encode(),
+                  headers={"Content-Type":"application/json"})
+    with urlopen(req,timeout=10) as response:
+        if not json.load(response).get("ok"):
+            raise RuntimeError("Telegram 投递失败")
+    return True
+
+
+@app.post("/update-center/telegram")
+def telegram_settings():
+    import re
+    path = data / "telegram.json"
+    if request.form.get("test"):
+        try:
+            sent = send_telegram("Docker Manger · 更新中心通知测试")
+        except Exception:
+            abort(409,"发送失败，请检查机器人令牌、聊天 ID 和网络")
+        if not sent:
+            abort(409,"请先配置 Telegram")
+        return jsonify(message="测试消息已发送")
+    if os.getenv("TELEGRAM_TOKEN") and os.getenv("TELEGRAM_CHAT_ID"):
+        abort(409,"通知由容器环境变量管理")
+    if request.form.get("disable"):
+        path.unlink(missing_ok=True)
+        return jsonify(message="Telegram 已关闭")
+    token,chat = request.form["token"].strip(),request.form["chat"].strip()
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]{20,100}",token) or not re.fullmatch(r"-?[0-9]+|@[A-Za-z0-9_]+",chat):
+        abort(400,"请检查机器人令牌和聊天 ID")
+    with tempfile.NamedTemporaryFile(dir=data,delete=False,mode="w") as tmp:
+        json.dump([token,chat],tmp)
+    os.replace(tmp.name,path)
+    return jsonify(message="Telegram 已配置")
+
+
+def notify(message):
+    if getattr(hub.local,"report",None):
+        return False
+    event = ("backup" if "备份失败" in message else "failure" if "失败" in message else
+             "rollback" if "回滚" in message else "complete" if "更新完成" in message else "available")
+    results = delivery.send(sys.modules[__name__],event,message)
+    if results and not any(results.values()):
+        raise RuntimeError("通知投递失败")
+    return any(results.values())
 
 
 def inspect_one(conn, container, action):
@@ -910,6 +968,7 @@ def inspect_one(conn, container, action):
             state = "更新失败"
             backup_before_update(conn, managed, None)
             deploy(*managed, pull=True)
+            conn.execute("UPDATE stack_updates SET rollback_spec=NULL,rollback_source=NULL WHERE project=?", (managed[0],))
             state = "更新完成"
         event = state + digest
         if state in ("有更新", "更新完成") and event != notified:
@@ -924,6 +983,9 @@ def inspect_one(conn, container, action):
                 notify(name + "：更新失败")
             except Exception:
                 pass
+    if managed and state in {"更新完成","更新失败"}:
+        hub.record_external(sys.modules[__name__],conn,managed[0],action,
+                            state if state=="更新完成" else state+" · "+hub.reason(detail),name)
     conn.execute("INSERT OR REPLACE INTO checks VALUES(?,?,?,?,?)", (name,state,detail,successful,notified))
     conn.commit()
     return state
@@ -1259,10 +1321,18 @@ def inspect_project_images(conn, project, containers, services, targets_only=Fal
 
 
 def stack_action(conn, engine, project, action, fields=None, plan=None):
+    result = perform_stack_action(conn, engine, project, action, fields, plan)
+    if action in {"scheduled","upgrade","rollback"} and not getattr(hub.local,"report",None):
+        title = "、".join(plan["tags"]) if plan else "项目镜像"
+        hub.record_external(sys.modules[__name__], conn, project, action, result, title)
+    return result
+
+
+def perform_stack_action(conn, engine, project, action, fields=None, plan=None):
     if action in {"upgrade", "scheduled", "rollback"} and compose_recovery_pending(conn, project):
         return "请先恢复未完成的 Compose 变更"
     managed = conn.execute("SELECT port,spec FROM managed WHERE project=?", (project,)).fetchone()
-    if not managed or len(yaml.safe_load(managed[1])["services"]) < 2:
+    if not managed or (not plan and action != "rollback" and len(yaml.safe_load(managed[1])["services"]) < 2):
         return "项目不支持整组更新"
     port, source = managed
     if plan and plan["base"] != sha256(source.encode()).hexdigest():
@@ -1279,7 +1349,7 @@ def stack_action(conn, engine, project, action, fields=None, plan=None):
             conn.execute("UPDATE stack_updates SET mode=? WHERE project=?", (mode, project))
             return "项目更新策略已保存"
         return "更新策略无效"
-    if mode == "locked" and action == "upgrade":
+    if mode == "locked" and action in {"upgrade","rollback"}:
         return "项目已锁定"
     if state in {"正在更新", "正在回滚", "恢复失败"} and action not in {"rollback", "policy"}:
         return "上次项目变更未确认完成，请先回滚"
@@ -1292,6 +1362,15 @@ def stack_action(conn, engine, project, action, fields=None, plan=None):
     containers = {}
     try:
         containers = service_containers(engine, project, source)
+        if plan or (action == "rollback" and getattr(hub.local, "report", None)):
+            for name in selected:
+                c = containers[name]
+                if conn.execute("SELECT 1 FROM policies WHERE name=? AND mode='locked'", (str(c.name),)).fetchone():
+                    return "服务已锁定"
+                if plan and plan.get("ids",{}).get(name) and c.id != plan["ids"][name]:
+                    return "容器已变化，请重新预览"
+                if plan and isinstance(c.status,str) and c.status != "running":
+                    return "服务未运行，已取消更新"
         if action != "rollback":
             tags = {name: fields.get("tag_" + name, "").strip() for name in containers} if fields and action == "upgrade" else {}
             changed_tags = plan["tags"] if plan else {name: tag for name, tag in tags.items() if tag}
@@ -1305,6 +1384,8 @@ def stack_action(conn, engine, project, action, fields=None, plan=None):
             changes = [(name, digest) for name, status, digest in results if status == "有更新"]
             failures = sum(status == "检查失败" for _, status, _ in results)
             if failures:
+                if plan:
+                    return "；".join(f"{n} · {d}" for n,d in conn.execute("SELECT service,detail FROM project_image_checks WHERE project=? AND state='检查失败'", (project,)))
                 state = f"{failures} 个服务检查失败，已找到 {len(changes)} 项更新"
                 conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (state, project))
                 return state
@@ -1326,6 +1407,7 @@ def stack_action(conn, engine, project, action, fields=None, plan=None):
         if action != "rollback":
             try:
                 if plan:
+                    hub.stage("备份数据卷与数据库")
                     make_backup(conn, engine, (project, port, source), "镜像更新前")
                 else:
                     backup_before_update(conn, managed=(project, port, source), engine=engine)
@@ -1334,9 +1416,10 @@ def stack_action(conn, engine, project, action, fields=None, plan=None):
                 conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (message, project))
                 stack_notice(conn, project, message, message)
                 return message
+        hub.stage("保留原镜像与 Compose 配置")
         current = pin_snapshot(source, containers)
     except Exception:
-        if action != "rollback":
+        if action != "rollback" or getattr(hub.local,"report",None):
             conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("检查或创建回滚点失败", project))
             return "检查或创建回滚点失败，请核对仓库和容器状态"
     rolling_back = action == "rollback"
@@ -1351,13 +1434,14 @@ def stack_action(conn, engine, project, action, fields=None, plan=None):
         deploy(project, port, saved if rolling_back else target, pull=not rolling_back, offline=rolling_back,
                **({"selected":selected} if selected else {}),
                **({"expected":plan["digests"]} if plan else {}))
-    except Exception:
+    except Exception as error:
         try:
             if current is None:
                 raise RuntimeError("没有可恢复的完整运行镜像")
             deploy(project, port, current, pull=False, offline=True,
                    **({"selected":selected} if selected else {}))
             failure = "回滚失败，已恢复原运行镜像" if rolling_back else "更新失败，已自动恢复原运行镜像"
+            failure += " · " + hub.reason(error)
             conn.execute("UPDATE stack_updates SET state=? WHERE project=?", (failure, project))
         except Exception:
             failure = "恢复失败"
@@ -1398,7 +1482,9 @@ def registry_settings():
     if request.method == "POST":
         try:
             host = parse_registry_host(request.form.get("host", ""))
-            token_value = request.form.get("token_host", "")
+            if host in dockerhub.HOSTS:
+                host="docker.io"
+            token_value = request.form.get("token_host", "") if host!="docker.io" else ""
             token_host = parse_registry_host(token_value) if token_value.strip() else ""
             username = request.form.get("username", "").strip()
             secret = request.form.get("secret", "")
@@ -1408,16 +1494,19 @@ def registry_settings():
                 raise ValueError("请同时填写有效的用户名和密码或访问令牌。")
 
             with operations, status_db() as conn:
+                registry_args=[] if host=="docker.io" else [host]
                 if request.form.get("action") == "remove":
                     existing = conn.execute("SELECT has_login FROM registry_settings WHERE host=?", (host,)).fetchone()
                     if existing and existing[0]:
-                        cli(["logout", host], timeout=15)
+                        cli(["logout", *registry_args], timeout=15)
                     conn.execute("DELETE FROM registry_settings WHERE host=?", (host,))
                     flash("仓库配置已移除。", "success")
                 else:
+                    if host=="docker.io" and not username:
+                        raise ValueError("请填写 Docker ID 和访问令牌。")
                     if username:
                         config = docker_registry_config()
-                        cli(["login", "--username", username, "--password-stdin", host],
+                        cli(["login", "--username", username, "--password-stdin", *registry_args],
                             timeout=20, secret_input=secret+"\n")
                         config_file = config / "config.json"
                         if config == registry_config and config_file.exists():
@@ -1428,6 +1517,10 @@ def registry_settings():
                            has_login=MAX(registry_settings.has_login,excluded.has_login)
                     """, (host, token_host, int(bool(username))))
                     flash("仓库设置已保存。", "success")
+                if host=="docker.io":
+                    dockerhub.clear()
+                discovery.invalidate(conn,host)
+            discovery.wake.set()
         except ValueError as error:
             flash(str(error), "error")
         except Exception as error:
@@ -1475,6 +1568,9 @@ def preview_serializer():
 def project_image_preview(project):
     with status_db() as conn:
         row = conn.execute("SELECT spec FROM managed WHERE project=?", (project,)).fetchone()
+        adopted = takeover.entry(conn,project) if not row else None
+        if adopted:
+            row = (takeover.source(adopted),)
     if not row:
         abort(404)
     source = row[0]
@@ -1487,13 +1583,13 @@ def project_image_preview(project):
         target = yaml.safe_load(image_spec(source, tags))["services"]
     except (KeyError, ValueError):
         abort(400, "镜像标签无效，请检查输入。")
-    tags = {name: tag for name, tag in tags.items() if target[name]["image"] != services[name]["image"]}
+    tags = {name: tag for name, tag in tags.items() if request.form.get("same_tag") == "1" or target[name]["image"] != services[name]["image"]}
     if not tags:
         abort(400, "所选标签和运行配置一致，请选择其他标签。")
 
     engine = docker.from_env()
     try:
-        containers = service_containers(engine, project, source)
+        containers = {"container":engine.containers.get(adopted[0])} if adopted else service_containers(engine, project, source)
         def inspect(name):
             ref = target[name]["image"]
             try:
@@ -1511,6 +1607,8 @@ def project_image_preview(project):
     if all(item.get("digest") for item in results):
         plan = preview_serializer().dumps({
             "project":project, "base":sha256(source.encode()).hexdigest(), "tags":tags,
+            "inspect":takeover.fingerprint(containers["container"]) if adopted else None,
+            "ids":{n:containers[n].id for n in tags if isinstance(containers[n].id,str)},
             "digests":{item["name"]:item["digest"] for item in results}, "csrf":session["csrf"],
         })
     return jsonify(services=results, plan=plan)
@@ -1581,4 +1679,11 @@ def start_scheduler():
         if not worker_started:
             threading.Thread(target=schedule, daemon=True).start()
             threading.Thread(target=backup_schedule, daemon=True).start()
+            if app.config.get("discovery_worker"):
+                threading.Thread(target=app.config["discovery_worker"],daemon=True).start()
             worker_started = True
+
+
+delivery.register(sys.modules[__name__])
+hub.register(sys.modules[__name__])
+discovery.register(sys.modules[__name__])
