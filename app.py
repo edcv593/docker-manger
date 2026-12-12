@@ -32,7 +32,7 @@ from online_store import catalog_category, catalog_index, catalog_metadata, conf
 app = Flask(__name__)
 panel_revision = sha256(b"".join(
     (Path(__file__).parent / "static" / name).read_bytes()
-    for name in ("panel.css", "panel.js", "project.js","updates.js","updates.css","sidebar.css")
+    for name in ("panel.css", "panel.js", "project.js","updates.js","updates.css","sidebar.css","cluster.svg")
 )).hexdigest()[:12]
 BACKUP_BUNDLE_LIMIT = int(os.getenv("BACKUP_UPLOAD_LIMIT_BYTES", str(1024**3)))
 app.config["MAX_CONTENT_LENGTH"] = BACKUP_BUNDLE_LIMIT + 1048576

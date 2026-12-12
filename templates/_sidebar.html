@@ -9,6 +9,7 @@
 <div class="rail-group">{{group}}</div>
 {% for href,title,path in items %}
 {% set selected=request.path==href or (request.path=='/registries' and href=='/settings/advanced') or (href=='/#workbench' and request.path.startswith('/workbench/')) %}
-<a class="nav {{'active' if selected}}" href="{{href}}" {% if selected %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{path}}"/></svg>{{title}}</a>
+<a aria-label="{{title}}" data-short="{{{'我的应用':'应用','应用商店':'商店','项目与容器':'容器','镜像更新':'更新','高级设置':'设置','消息推送':'推送'}[title]}}" class="nav {{'active' if selected}}" href="{{href}}" {% if selected %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{path}}"/></svg>{{title}}</a>
 {% endfor %}{% endfor %}
+<a class="rail-shortcut" href="/update-center"><svg viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>检查镜像更新 <span>→</span></a>
 </aside>

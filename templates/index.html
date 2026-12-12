@@ -3,32 +3,48 @@
 <link rel="stylesheet" href="{{url_for('static',filename='panel.css', v=panel_revision)}}"></head><body>
 {% macro csrf() %}<input type="hidden" name="csrf" value="{{session.csrf}}">{% endmacro %}
 <div class="shell">{% include '_sidebar.html' %}
-<main><header><span>工作区 / <strong id="view-title">我的应用</strong></span><input type="search" id="search" placeholder="搜索应用或容器" aria-label="搜索应用或容器"></header><div id="page-notice" class="notice" role="status" aria-live="polite" hidden></div><div id="server-feedback" hidden>{% for tone,message in get_flashed_messages(with_categories=true) %}<span data-tone="{{tone}}">{{message}}</span>{% endfor %}</div>
+<main><header class="workspace-bar"><span>工作区　/　<strong id="view-title">我的应用</strong></span>
+<label class="quick-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" placeholder="搜索应用或容器" aria-label="搜索应用或容器"><kbd>/</kbd></label>
+<a href="/notifications" class="bell" aria-label="消息推送" title="消息推送"><svg viewBox="0 0 24 24"><path d="M5 10a7 7 0 0 1 14 0v5l2 3H3l2-3zM10 21h4"/></svg></a></header><div id="page-notice" class="notice" role="status" aria-live="polite" hidden></div><div id="server-feedback" hidden>{% for tone,message in get_flashed_messages(with_categories=true) %}<span data-tone="{{tone}}">{{message}}</span>{% endfor %}</div>
 <section id="installed">
-  <div class="installed-heading">
-    <div><h1>我的应用</h1><p>打开应用，查看项目服务和镜像状态。</p></div>
-    <a class="btn primary" href="#store">浏览应用商店 ↗</a>
+  <div class="overview">
+    <div class="overview-copy"><h1>我的应用</h1><a href="#store" class="add-app">＋ 添加应用</a></div>
+    <div class="totals">
+      <div><span>应用总数</span><strong>{{installed|length}}</strong></div>
+      <a href="#workbench"><span><i></i>运行容器</span><strong>{{rows|selectattr('1','equalto','running')|list|length}}<small> / {{rows|length}}</small></strong></a>
+      <a href="/update-center"><span><i></i>镜像可更新</span><strong>{{installed|sum(attribute='updates')}}</strong></a>
+    </div>
   </div>
-  <div class="installed-summary" aria-label="运行概况">
-    <div><strong>{{installed|length}}</strong><span>应用和独立容器</span></div>
-    <div><strong>{{rows|selectattr('1','equalto','running')|list|length}}<small> / {{rows|length}}</small></strong><span>容器运行中</span></div>
-    <div><strong>{{installed|sum(attribute='updates')}}</strong><span>镜像可更新</span></div>
+  <div class="library-tools">
+    <div class="scopes" role="group" aria-label="应用状态"><button data-scope="all" aria-pressed="true">全部应用</button><button data-scope="updates">可更新</button><button data-scope="offline">未运行</button></div>
+    <div class="layout-switch" role="group" aria-label="显示方式">
+      <button data-layout="grid" title="卡片视图" aria-label="卡片视图"><svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg></button>
+      <button data-layout="list" title="列表视图" aria-label="列表视图"><svg viewBox="0 0 24 24"><path d="M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12"/></svg></button>
+    </div>
   </div>
-  <div class="section-heading"><h2>应用列表</h2></div>
   <div class="installed-list">
     {% for app in installed %}
-    <article class="card project-card">
+    {% set total=app.services|length %}
+    {% set online=app.running==total %}
+    {% set first=app.services[0] %}
+    {% set detail=url_for('project_detail',project=app.key) %}
+    <article class="card project-card" data-offline="{{0 if online else 1}}" data-updates="{{app.updates}}" data-key="{{app.key}}">
       <div class="project-row">
-        {% if app.icon %}<img class="project-icon" src="{{app.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="project-icon" aria-hidden="true">{{app.title[:2]|upper}}</span>{% endif %}
-        <div class="project-name"><h3>{{app.title}}</h3><p>{{app.key}}</p></div>
-        <div class="project-status">
-          <span class="chip {{'on' if app.running == app.services|length}}">{{app.running}} / {{app.services|length}} 运行中</span>
-          {% if app.updates %}<span class="chip project-update">{{app.updates}} 项更新</span>{% endif %}
-        </div>
-        {% if app.url %}<a class="btn project-open" href="{{app.url}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% endif %}
+        <div class="app-mark" data-symbol="{{app.title}}">{% if app.icon %}<img class="project-icon" src="{{app.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}</div>
+        <div class="project-name"><h3><a href="{{detail}}" title="{{app.title}}">{{app.title}}</a></h3><p title="{{app.key}}">{{app.key}}</p></div>
+        <span class="life {{'up' if online else 'partial' if app.running else 'down'}}"><i></i>{{'运行中' if online else '部分运行' if app.running else '已停止'}}</span>
+      </div>
+      <div class="card-meta"><svg viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>
+        <span title="{{first.image}}">{{first.image if total==1 and not first.image.startswith('docker-manger-rollback/') else (total|string)+' 个容器'}}</span>
+        {% if app.updates %}<a class="upgrade-link" href="/update-center?q={{app.key|urlencode}}">↑ {{app.updates}} 项更新</a>{% endif %}
+      </div>
+      <div class="card-actions">
+        <a href="{{detail}}" class="manage-project">详情</a>
+        {% if total==1 %}<button data-open="manage-{{container_ids[first.name]}}">管理</button>{% endif %}
+        {% if app.url %}<a class="btn project-open" href="{{app.url}}" target="_blank" rel="noopener noreferrer">打开 ↗</a>{% else %}<button class="set-entry" data-open="manage-{{container_ids[first.name]}}">设置入口</button>{% endif %}
       </div>
       <details class="project-services">
-        <summary>服务详情 <span>{{app.services|length}}</span></summary>
+        <summary>服务 <span>{{total}}</span></summary>
         {% for service in app.services %}
         <div class="service-row">
           <div><strong>{{service.service}}</strong><small>{{service.name}}{% if service.image %} · {{service.image}}{% endif %}</small></div>
@@ -48,7 +64,7 @@
 <form action="/store/sync-fnos" method="post">{{csrf()}}<button>同步飞牛社区</button></form>
 </div></details></div>
 {% macro app_identity(icon, name, description) %}
-  {% if icon %}<img class="store-icon" src="{{icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="store-icon" aria-hidden="true">{{name[:2]|upper}}</span>{% endif %}
+  {% if icon %}<img class="store-icon" src="{{icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="store-icon app-mark" data-symbol="{{name}}" aria-hidden="true"></span>{% endif %}
   <div class="store-app-copy"><h3>{{name}}</h3>{% if description %}<p title="{{description}}">{{description}}</p>{% endif %}</div>
 {% endmacro %}
 <div class="store-layout">
@@ -151,7 +167,7 @@
 <article class="card project workbench-project" data-attention="{{running != containers|length or updates > 0}}">
   <div class="workbench-row">
     <div class="workbench-name">
-      {% if app.icon %}<img class="bench-icon" src="{{app.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="bench-icon bench-icon-fallback" aria-hidden="true">▦</span>{% endif %}
+      {% if app.icon %}<img class="bench-icon" src="{{app.icon}}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="bench-icon app-mark" data-symbol="{{app.title or project}}" aria-hidden="true"></span>{% endif %}
       <div><h2><a class="project-detail-link" href="{{url_for('project_detail', project=project)}}" aria-label="{{project}} ↗">{{app.title or project}}</a></h2>
       <span class="meta">{{project}}</span></div>
     </div>

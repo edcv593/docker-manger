@@ -30,6 +30,7 @@ function refresh(){
   $("all").indeterminate=selected>0&&selected<visible;
   $("preview").disabled=!selected||busy||waiting;
 }
+$("query").value=new URLSearchParams(location.search).get("q")||"";
 $("query").oninput=refresh;
 for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>{
   for(const r of rows){
