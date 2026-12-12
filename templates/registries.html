@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>仓库认证 · Docker Manger</title>
+  <title>高级设置 · Docker Manger</title>
   <link rel="stylesheet" href="{{url_for('static',filename='panel.css',v=panel_revision)}}">
   <script defer src="{{url_for('static',filename='project.js',v=panel_revision)}}"></script>
 </head>
@@ -11,10 +11,12 @@
 <div class="shell">{% include '_sidebar.html' %}<main class="project-detail">
   <div class="project-heading">
     <a class="project-back" href="{{url_for('home',_anchor='workbench')}}">← 项目与容器</a>
-    <h1>仓库认证</h1>
-    <p class="meta">分别管理 Docker Hub、GHCR 和自建仓库的访问凭据。</p>
+    <h1>高级设置</h1>
+    <p class="meta">公开镜像默认自动检测。私有镜像或仓库要求登录时，可在下方配置凭据。</p>
   </div>
   {% for tone,message in get_flashed_messages(with_categories=true) %}<p class="notice" data-tone="{{tone}}" role="status">{{message}}</p>{% endfor %}
+  <details class="detail-panel" id="auth">
+    <summary style="cursor:pointer;font-weight:650">仓库认证 · 可选</summary>
   <section class="detail-panel">
     <h2>Docker Hub</h2>
     <p class="meta">{{"已配置登录" if registries|selectattr("0","equalto","docker.io")|selectattr("2")|list else "匿名访问"}} · 保存后将重新检测相关镜像。令牌不会回显。</p>
@@ -54,6 +56,8 @@
       {% else %}<p class="meta">暂无仓库认证记录。</p>{% endfor %}
     </section>
   </div>
+  </details>
+<script>if(location.hash==="#auth"||document.querySelector(".notice"))document.getElementById("auth").open=true</script>
 </main></div>
 </body>
 </html>

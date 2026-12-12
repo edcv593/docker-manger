@@ -100,3 +100,37 @@ class TestUpdates(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,"429"):
                     dockerhub.read("https://hub.docker.com/v2/namespaces/library/repositories/demo/tags/"+tag)
             get.assert_called_once()
+
+    def test_update_modes_and_recovery(self):
+        import discovery
+        for state,tags,expected in [("有更新",[],"same"),("有更新",["1.1"],"both"),
+                                    ("已是当前版本",["1.1"],"upgrade"),("已是当前版本",[],"none")]:
+            result=dict(state=state,tags=tags)
+            discovery.merge(result,{},42)
+            self.assertEqual(result["kind"],expected)
+            failed=dict(state="查询镜像仓库超时",tags=[],failed=True)
+            discovery.merge(failed,result,99)
+            self.assertTrue(failed["stale"])
+            self.assertEqual(failed["last_good"]["stamp"],42)
+            self.assertEqual(failed["last_good"]["kind"],expected)
+            self.assertEqual(failed["kind"],"none")
+            self.assertEqual(discovery.ttl(failed,21600),900)
+
+    def test_duplicate_images_share_lookup_only_when_same_local_digest(self):
+        import discovery
+        a=SimpleNamespace(attrs={"Image":"digest-one"})
+        b=SimpleNamespace(attrs={"Image":"digest-two"})
+        with patch("discovery.query",return_value={"tags":[]}) as query:
+            for c in [a,a,b]:
+                discovery.resolve(None,c,"fixture/check:1.2",{})
+            self.assertEqual(query.call_count,2)
+
+    def test_transient_fallback_but_respect_rate_limit(self):
+        c=SimpleNamespace(attrs={"Config":{"Image":"demo:1.0"}},
+                          image=SimpleNamespace(attrs=self.image,id="sha256:abc"))
+        with patch("updates.dockerhub.compare",side_effect=RuntimeError("HTTP 502")), patch("updates.cli",return_value=json.dumps(self.entry)):
+            self.assertEqual(check(c)[0],"已是当前版本")
+        with patch("updates.dockerhub.compare",side_effect=RuntimeError("HTTP 429")), patch("updates.cli") as cli:
+            with self.assertRaises(RuntimeError):
+                check(c)
+            cli.assert_not_called()

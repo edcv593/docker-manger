@@ -14,13 +14,14 @@ function refresh(){
   let n=0,visible=0,selected=0;
   for(const r of rows){
     const match=(r.dataset.project+" "+r.dataset.name+" "+r.dataset.ref).toLowerCase().includes($("query").value.trim().toLowerCase());
-    r.hidden=!match||(view==="error"?!r.dataset.failed:view!=="all"&&r.dataset.state!==view);
-    if(r.dataset.available)n++;
+    r.hidden=!match||(view==="error"?!r.dataset.failed:view==="same"?!r.dataset.same:view==="upgrade"?!r.dataset.upgrade:view!=="all"&&r.dataset.state!==view);
+    if(r.dataset.same)n++;
     if(!r.hidden&&!box(r).disabled){visible++;if(box(r).checked)selected++;}
     if(r.hidden)box(r).checked=false;
   }
   $("count").textContent=rows.filter(r=>!r.hidden).length+" 项 · "+rows.filter(r=>r.dataset.checked).length+" 已检测";
   $("up").textContent=n;
+  $("upgrade").textContent=rows.filter(r=>r.dataset.upgrade).length;
   $("current").textContent=rows.filter(r=>r.dataset.state==="current").length;
   $("error").textContent=rows.filter(r=>r.dataset.failed).length;
   $("empty").hidden=rows.some(r=>!r.hidden);
@@ -31,38 +32,54 @@ function refresh(){
 }
 $("query").oninput=refresh;
 for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>{
+  for(const r of rows){
+    box(r).checked=false;
+    const sel=pick(r);
+    if(!sel.disabled){
+      sel.value=b.dataset.view==="upgrade"?"":(r.dataset.same||"");
+      box(r).disabled=!!r.dataset.limit||!sel.value;
+    }
+  }
   view=b.dataset.view;$("view").textContent=b.firstChild.textContent;
   for(const el of document.querySelectorAll("[data-view]"))el.setAttribute("aria-pressed",el===b);
   refresh()
 };
 $("all").onchange=()=>{for(const r of rows)if(!r.hidden&&!box(r).disabled)box(r).checked=$("all").checked;refresh()};
-function display(r,{state,tags,note,stamp,stale,next}){
-  const button=r.querySelector(".check"),select=pick(r), prev=select.value;
-  const same=state==="有更新", available=same||tags.length;
+function display(r,{state,tags,note,stamp,stale,next,last_good,tag_failure}){
+  const button=r.querySelector(".check"),select=pick(r),prev=select.value;
+  const same=state==="有更新",available=same||tags.length;
   const failed=!["有更新","已是当前版本","固定摘要","本地镜像"].includes(state);
-  const tagFailed=note&&/拒绝|超时|无法查询|限制请求|启用此私有/.test(note);
+  const tagFailed=!!tag_failure;
   if(failed||tagFailed)r.dataset.failed="1";else delete r.dataset.failed;
   r.dataset.state=available?"available":failed||tagFailed?"error":state==="本地镜像"?"local":state==="固定摘要"?"fixed":"current";
   r.dataset.checked=String(stamp);
-  select.replaceChildren(...tags.map(t=>new Option(t,t)));
-  if(same){
-    const ref=r.dataset.ref.split("/").pop();
-    select.add(new Option("同标签新版",ref.includes(":")?ref.split(":").pop():"latest"));
-  }
+  const ref=r.dataset.ref.split("/").pop();
+  const current=ref.includes(":")?ref.split(":").pop():"latest";
+  if(same)r.dataset.same=current;else delete r.dataset.same;
+  if(tags.length)r.dataset.upgrade="1";else delete r.dataset.upgrade;
+  select.replaceChildren(new Option(tags.length?"选择升级版本":"选择目标",""));
+  if(same)select.add(new Option("同标签 · "+current,current));
+  for(const tag of tags)select.add(new Option("升级 · "+tag,tag));
   if(available){
-    r.dataset.available="1";select.disabled=false;box(r).disabled=!!r.dataset.limit;
-    if([...select.options].some(o=>o.value===prev))select.value=prev;
-    else box(r).checked=false;
+    r.dataset.available="1";select.disabled=false;
+    if(prev&&[...select.options].some(o=>o.value===prev))select.value=prev;
+    else {select.value=same&&view!=="upgrade"?current:"";box(r).checked=false}
+    box(r).disabled=!!r.dataset.limit||!select.value;
   }else{
     delete r.dataset.available;select.disabled=box(r).disabled=true;box(r).checked=false;
-    select.add(new Option(state==="固定摘要"?"固定摘要":"—"));
+    select.replaceChildren(new Option(state==="固定摘要"?"固定摘要":"—",""));
   }
-  const titles={available:"可更新",error:"检查异常",current:"已是最新",fixed:"已固定",local:"本地构建"};
+  const titles={available:same?(tags.length?"同标签更新 · 跨版本升级":"同标签更新"):"跨版本升级",error:"检查异常",current:"当前标签最新",fixed:"已固定",local:"本地构建"};
   button.textContent=titles[r.dataset.state]+" ↻";
   button.title=next?"下次检测 "+new Date(next*1000).toLocaleString():"重新检测此容器";
   if(state==="本地镜像"){button.disabled=true;button.textContent="本地构建";button.title=note}
   const when=new Date(stamp*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
-  r.querySelector(".note").textContent=[stale?"上次缓存":"",failed?"摘要 · "+state:tagFailed?note:same?"同标签有更新":"",when].filter(Boolean).join(" · ");
+  const details=r.querySelector(".note");
+  const cache=stale&&last_good?"上次成功 "+new Date(last_good.stamp*1000).toLocaleString()+" · "+last_good.state+(last_good.tags.length?" · "+last_good.tags[0]:""):"";
+  details.textContent=[failed?state:tagFailed?note:"",tags.length?"候选 "+tags[0]:"",when,cache].filter(Boolean).join(" · ");
+  if(/拒绝访问|需要登录/.test([state,note].join(" "))){
+    const a=document.createElement("a");a.href="/settings/advanced#auth";a.textContent=" 查看认证设置";details.append(a);
+  }
 }
 $("frequency").onchange=async e=>{
   try{
@@ -99,7 +116,13 @@ async function scan(r){
   }catch(e){note.textContent=e.message;button.textContent="重试"}
   finally{button.disabled=false;refresh()}
 }
-for(const r of rows){box(r).onchange=refresh;r.querySelector(".check").onclick=()=>scan(r)}
+for(const r of rows){
+  pick(r).onchange=()=>{
+    box(r).disabled=!!r.dataset.limit||!pick(r).value;
+    box(r).checked=!box(r).disabled;
+    refresh();
+  };
+  box(r).onchange=refresh;r.querySelector(".check").onclick=()=>scan(r)}
 $("scan").onclick=async()=>{
   const queue=rows.slice();$("scan").disabled=true;
   await Promise.all([1,2,3].map(async()=>{while(queue.length)await scan(queue.shift())}));
@@ -113,6 +136,7 @@ $("preview").onclick=async()=>{
   try{
     for(const r of rows.filter(r=>box(r).checked)){
       const {project,service}=r.dataset;
+      if(box(r).disabled||!pick(r).value)throw Error("请先选择目标版本");
       if(!groups.has(project))groups.set(project,new URLSearchParams({same_tag:"1"}));
       groups.get(project).set("tag_"+service,pick(r).value);
     }
@@ -122,7 +146,7 @@ $("preview").onclick=async()=>{
       text($("plans"),p,"good");
       for(const s of result.services){
         if(s.error)throw Error(p+" / "+s.name+" · "+s.error);
-        text($("plans"),s.name+" · "+s.current+" → "+s.target+" ("+s.digest.slice(0,19)+")");
+        text($("plans"),(s.target===s.current||s.target===s.current+":latest"?"同标签更新":"跨版本升级")+" · "+s.name+" · "+s.current+" → "+s.target+" ("+s.digest.slice(0,19)+")");
       }
       if(!result.plan)throw Error("预览失败");
       plans.push(result.plan);

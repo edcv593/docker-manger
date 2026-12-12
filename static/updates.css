@@ -4,3 +4,8 @@ body{background:#f5f7fb;color:#192943}main{max-width:1250px}nav{height:auto;min-
 @media(max-width:800px){.metrics{grid-template-columns:1fr 1fr;gap:10px}.metrics button{padding:13px}.metrics button:after{right:12px;top:12px;width:26px;line-height:26px;font-size:16px}.metrics strong{font-size:24px}.channels{grid-template-columns:1fr;gap:0}.item .note{display:inline;margin-left:8px}.item select:disabled{display:none}.item select{max-width:220px}.item code{font-size:12px}nav a:first-child{width:100%}}
 
 .item[data-failed] .note{color:#a55221}
+
+.scan-help{font-size:13px;line-height:1.7}.metrics button[data-view=upgrade]:after{content:"↗";color:#2462c5;background:#e9f1ff}.metrics button[data-view=current]:after{content:"✓";color:#09866b;background:#ddf7ef}.metrics button[data-view=error]:after{content:"!";color:#a74d20;background:#fff0e4}
+@media(min-width:1120px){.metrics{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media(max-width:1119px){.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:650px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.metrics button[data-view=all]{grid-column:1/-1}}

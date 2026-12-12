@@ -151,13 +151,12 @@ def register(m):
                 registries = dict(conn.execute("SELECT host,token_host FROM registry_settings"))
             if ref != request.form["ref"]:
                 abort(409, "镜像已变化，请刷新页面")
-            with discovery.manual_locks[hash(c.id)%16]:
-                with m.status_db() as conn:
-                    old=discovery.cache(conn).get(c.id)
-                if old and old[0]==ref and time.time()-old[1]<60:
-                    return jsonify(**old[2],stamp=old[1])
-                result=discovery.resolve(m,c,ref,registries)
-                discovery.save(m,c,ref,result)
+            with m.status_db() as conn:
+                old=discovery.cache(conn).get(c.id)
+            if old and "kind" in old[2] and old[0]==ref and time.time()-old[1]<60:
+                return jsonify(**old[2],stamp=old[1])
+            result=discovery.resolve(m,c,ref,registries)
+            discovery.save(m,c,ref,result)
             return jsonify(**result)
         finally:
             engine.close()
@@ -256,7 +255,11 @@ def register(m):
                         abort(409, "项目配置已变化")
                     refs = yaml.safe_load(row[0])["services"]
                     targets = yaml.safe_load(m.image_spec(row[0],plan["tags"]))["services"]
-                    changes = " · ".join(f"{s} {refs[s]['image']} → {targets[s]['image']} ({plan['digests'][s][:19]})" for s in plan["tags"])
+                    def label(service):
+                        image=refs[service]["image"]
+                        current=image if ":" in image.split("/")[-1] else image+":latest"
+                        return "同标签更新" if current==targets[service]["image"] else "跨版本升级"
+                    changes = " · ".join(f"{label(s)} · {s} {refs[s]['image']} → {targets[s]['image']} ({plan['digests'][s][:19]})" for s in plan["tags"])
                     items.append((p,plan,"",changes))
                 queue = []
                 for p,plan,point,changes in items:

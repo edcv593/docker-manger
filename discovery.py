@@ -14,6 +14,8 @@ import random
 interval = max(900,int(os.getenv("VERSION_SCAN_SECONDS","21600")))
 active = threading.Lock()
 wake = threading.Event()
+shared = {}
+generation = 0
 manual_locks = [threading.Lock() for _ in range(16)]
 
 
@@ -22,6 +24,9 @@ def host_for(ref):
 
 
 def invalidate(conn,host):
+    global generation
+    generation+=1
+    shared.clear()
     for cid,(ref,_,_,_) in cache(conn).items():
         if host_for(ref)==host:
             conn.execute("UPDATE version_cache SET stamp=0 WHERE cid=?",(cid,))
@@ -47,33 +52,62 @@ def cache(conn):
             conn.execute("SELECT * FROM version_cache")}
 
 
+def kind(state,tags):
+    if state=="有更新":
+        return "both" if tags else "same"
+    return "upgrade" if tags else "none"
+
+
 def resolve(m,c,ref,registries):
+    # Different installations of a floating tag can be on different images.
+    key=(generation,ref,c.attrs.get("Image") or c.id)
+    with manual_locks[hash(key)%len(manual_locks)]:
+        now=time.monotonic()
+        old=shared.get(key)
+        if old and now-old[0]<60:
+            return dict(old[1])
+        result=query(m,c,ref,registries)
+        if len(shared)>=512:
+            shared.pop(next(iter(shared),None),None)
+        shared[key]=(time.monotonic(),result)
+        return dict(result)
+
+
+def query(m,c,ref,registries):
     if ref.startswith(("docker-manger-local:","docker-manger-rollback/")):
         return dict(state="本地镜像",tags=[],note="本地构建，不查询公共仓库")
-    failed=False
+    failure=tag_failure=""
     try:
         state,_ = m.check(c,ref)
     except Exception as error:
-        state=m.check_error(error)
-        failed=True
+        state=failure=m.check_error(error)
     try:
         tags,note=m.version_tags(ref,c.image.attrs,registries)
     except Exception as error:
-        tags,note=[],m.check_error(error)
-        failed=True
-    return dict(state=state,tags=tags,note=note,failed=failed)
+        tags=[]
+        note=tag_failure=m.check_error(error)
+    return dict(state=state,tags=tags,note=note,failed=bool(failure or tag_failure),
+                failure=failure,tag_failure=tag_failure)
+
+
+def merge(result,old,now):
+    result["kind"]=kind(result["state"],result["tags"])
+    if result.get("failed"):
+        result["attempt"]=old.get("attempt",0)+1
+        last=old.get("last_good")
+        if last:
+            result["last_good"]=last
+            result["stale"]=True
+    else:
+        result["last_good"]={k:result[k] for k in ("state","tags","kind")}
+        result["last_good"]["stamp"]=now
 
 
 def save(m,c,ref,result,notify=False):
     with m.status_db() as conn:
         previous=cache(conn).get(c.id)
         last=previous[3] if previous and previous[0]==ref else ""
-        if result.get("failed"):
-            old=previous[2] if previous and previous[0]==ref else {}
-            result["attempt"]=old.get("attempt",0)+1
-            if not result["tags"] and old.get("tags") and result["note"] and not result["note"].startswith("未找到"):
-                result["tags"]=old["tags"]
-                result["stale"]=True
+        merge(result, previous[2] if previous and previous[0]==ref else {}, int(time.time()))
         result["next"]=int(time.time())+ttl(result,period(conn))
         # Establish a baseline on first discovery, without flooding existing channels.
         if not previous and result["tags"]:
@@ -82,7 +116,7 @@ def save(m,c,ref,result,notify=False):
                      (c.id,ref,int(time.time()),json.dumps(result),last))
     tags=result["tags"]
     if notify and not result.get("stale") and tags and last!=tags[0]:
-        sent=delivery.send(m,"available",f"容器  {c.name}\n当前  {ref}\n最新候选  {tags[0]}\n可选版本  "+", ".join(tags[:5])+"\n请在更新中心预览后选择版本")
+        sent=delivery.send(m,"available",f"容器  {c.name}\n当前  {ref}\n跨版本升级  {tags[0]}\n可选版本  "+", ".join(tags[:5])+"\n请在镜像更新中手动选择目标版本")
         if any(sent.values()):
             with m.status_db() as conn:
                 conn.execute("UPDATE version_cache SET notified=? WHERE cid=? AND ref=?",(tags[0],c.id,ref))
@@ -107,7 +141,7 @@ def sweep(m):
                 s=c.labels.get("com.docker.compose.service")
                 ref=specs.get(p,{}).get(s,{}).get("image") or adopted.get(c.id) or c.attrs["Config"]["Image"]
                 old=cached.get(c.id)
-                if old and "next" in old[2] and old[0]==ref and time.time()-old[1]<ttl(old[2],base):
+                if old and "kind" in old[2] and old[0]==ref and time.time()-old[1]<ttl(old[2],base):
                     return
                 save(m,c,ref,resolve(m,c,ref,regs),True)
             except Exception:

@@ -128,8 +128,10 @@ def home():
     installed_groups = {}
     projects = {}
     inventory = {}
+    active_ids = {}
     try:
         for c in client.containers.list(all=True):
+            active_ids[c.name]=c.id
             project = c.labels.get("com.docker.compose.project", "")
             ports = c.attrs["NetworkSettings"].get("Ports") or {}
             web = [v[0]["HostPort"] for k, v in ports.items() if v and k in {"80/tcp","8080/tcp","8096/tcp","3000/tcp"}]
@@ -166,6 +168,13 @@ def home():
             for key, (meta, spec, source) in store_entries().items()]
     with status_db() as conn:
         checks = {r[0]: r[1:] for r in conn.execute("SELECT name,state,detail FROM checks")}
+        versions=discovery.cache(conn)
+        for name,cid in active_ids.items():
+            if cid in versions:
+                ref,stamp,v,_=versions[cid]
+                if stamp and v.get("kind"):
+                    status={"same":"同标签更新","upgrade":"跨版本升级","both":"同标签更新 / 跨版本升级"}.get(v["kind"],v["state"])
+                    checks[name]=(status,v.get("failure") or v.get("tag_failure") or "")
         policies = dict(conn.execute("SELECT name,mode FROM policies"))
         listings = [(source, name, json.loads(paths), json.loads(meta or "{}"))
                     for source,name,paths,meta in conn.execute("""
@@ -226,7 +235,7 @@ def home():
             "key": key, "title": meta.get("title") or meta.get("name") or default_title,
             "icon": meta.get("icon"), "services": services,
             "running": sum(item["state"] == "running" for item in services),
-            "updates": sum(checks.get(item["name"], ("",))[0] == "有更新" for item in services),
+            "updates": sum(checks.get(item["name"], ("",))[0] in ("有更新","同标签更新","跨版本升级","同标签更新 / 跨版本升级") for item in services),
             "url": next((item["url"] for item in services if item["state"] == "running" and item["url"]), ""),
         })
     return render_template("index.html", installed=installed, app_by_project={item["key"]: item for item in installed}, container_ids=container_ids, panel_revision=panel_revision, bind_ip=os.getenv("APP_BIND_IP") or "127.0.0.1", projects=projects, inventory=inventory, stack_controls=stack_controls, image_checks=image_checks, backup_controls=backup_controls, backup_plans=backup_plans, rows=sorted(rows), apps=apps, listings=listings, categories=categories, checks=checks, policies=policies)
@@ -972,7 +981,7 @@ def inspect_one(conn, container, action):
             state = "更新完成"
         event = state + digest
         if state in ("有更新", "更新完成") and event != notified:
-            if notify(name + "：" + state):
+            if notify(name + "：" + ("同标签更新" if state=="有更新" else state)):
                 notified = event
     except Exception as error:
         if not locals().get("state"):
@@ -1402,7 +1411,7 @@ def perform_stack_action(conn, engine, project, action, fields=None, plan=None):
             if action == "check" or (action == "scheduled" and mode != "auto"):
                 conn.execute("UPDATE stack_updates SET state=? WHERE project=?", ("有更新", project))
                 if event != notified and mode != "locked":
-                    stack_notice(conn, project, "检测到项目更新", event)
+                    stack_notice(conn, project, "检测到同标签更新", event)
                 return "检测到项目更新"
         if action != "rollback":
             try:
@@ -1478,6 +1487,7 @@ def docker_registry_config():
 
 
 @app.route("/registries", methods=["GET", "POST"])
+@app.route("/settings/advanced", methods=["GET", "POST"])
 def registry_settings():
     if request.method == "POST":
         try:

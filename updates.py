@@ -4,6 +4,7 @@ import os
 import re
 from urllib.parse import urlencode
 import dockerhub
+import requests
 import subprocess
 from registries import registry_tags
 
@@ -66,7 +67,13 @@ def check(container, reference=None):
         return "本地镜像", ""
     image = container.image
     # Deployment verification uses an image-only wrapper and must bypass the metadata cache.
-    fast=dockerhub.compare(ref,image,cli,fresh=not hasattr(container,"attrs"))
+    try:
+        fast=dockerhub.compare(ref,image,cli,fresh=not hasattr(container,"attrs"))
+    except (requests.RequestException,RuntimeError,ValueError) as error:
+        # Respect limits and auth failures. Only fail over on transport/metadata errors.
+        if not hasattr(container,"attrs") or any(code in str(error) for code in ("429","401","403")):
+            raise
+        fast=None
     if fast:
         return fast
     remote = cli_config_digest(ref, image.attrs)
@@ -111,7 +118,7 @@ def version_tags(reference, platform, available_registries=None):
     suffix = suffix or ""
     current_version = tuple(map(int, number.split(".")))
     components = repo.split("/")
-    registries = {"ghcr.io": "", **(available_registries or {})}
+    registries = {"ghcr.io": "", "quay.io":"", "lscr.io":"", **(available_registries or {})}
     host = components[0].lower()
     docker_hub = host in ("docker.io", "index.docker.io", "registry-1.docker.io")
     explicit = len(components) > 1 and (host == "localhost" or "." in host or ":" in host)
@@ -123,7 +130,7 @@ def version_tags(reference, platform, available_registries=None):
         if len(components) != 2:
             return [], "Docker Hub 仓库路径无效。"
     elif host not in registries:
-        return [], "请先在仓库设置中启用此私有仓库。"
+        return [], "仅检测当前标签"
     if not components or any(not re.fullmatch(r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*", part) for part in components):
         return [], "镜像仓库路径无效。"
 
