@@ -1,6 +1,6 @@
 "use strict";
 
-const labels = { installed: "我的应用", store: "应用商店", workbench: "项目与容器" };
+const labels = { installed: "导航页", store: "应用商店", workbench: "Compose" };
 const PAGE_SIZE = 24;
 const confirmations = {
   "/containers/stop": ["确认停止容器", "停止后，这个容器提供的服务会中断。"],

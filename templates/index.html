@@ -8,7 +8,7 @@
 <a href="/notifications" class="bell" aria-label="消息推送" title="消息推送"><svg viewBox="0 0 24 24"><path d="M5 10a7 7 0 0 1 14 0v5l2 3H3l2-3zM10 21h4"/></svg></a></header><div id="page-notice" class="notice" role="status" aria-live="polite" hidden></div><div id="server-feedback" hidden>{% for tone,message in get_flashed_messages(with_categories=true) %}<span data-tone="{{tone}}">{{message}}</span>{% endfor %}</div>
 <section id="installed">
   <div class="overview">
-    <div class="overview-copy"><h1>我的应用</h1><a href="#store" class="add-app">＋ 添加应用</a></div>
+    <div class="overview-copy"><h1>导航页</h1><a href="#store" class="add-app">＋ 添加应用</a></div>
     <div class="totals">
       <div><span>应用总数</span><strong>{{installed|length}}</strong></div>
       <a href="#workbench"><span><i></i>运行容器</span><strong>{{rows|selectattr('1','equalto','running')|list|length}}<small> / {{rows|length}}</small></strong></a>
@@ -137,7 +137,7 @@
 </section>
 <section id="workbench" hidden>
   <div class="bench-header">
-    <div><h1>项目与容器</h1><p>查看项目运行状态、镜像更新和数据备份。</p></div>
+    <div><h1>Compose 项目</h1><p>查看项目运行状态、镜像更新和数据备份。</p></div>
     <div class="actions"><a class="btn bench-store" href="/update-center">镜像更新</a><a class="btn bench-store" href="#store">应用商店 <span aria-hidden="true">↗</span></a></div>
   </div>
   <div class="bench-overview" aria-label="容器概况">

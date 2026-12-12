@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}} · Docker Manger</title>
+<link rel="stylesheet" href="/static/panel.css?v={{panel_revision}}">
+<script defer src="/static/console.js?v={{panel_revision}}"></script></head><body>
+<div class="shell">{% include '_sidebar.html' %}
+<main class="dock">
+<header><div><small>Docker Manger　/　本机</small><h1>{{title}}</h1></div>
+<button id="reload">↻　刷新</button></header>
+{% for tone,msg in get_flashed_messages(with_categories=true) %}<p class="notice" data-tone="{{tone}}" role="status">{{msg}}</p>{% endfor %}
+{% if failed %}<p role="alert">未能读取 Docker 数据，请检查本机 Docker 连接后刷新。</p>
+{% elif page=='dashboard' %}
+<div class="tiles">
+{% for text,target,path in [
+('容器总数','containers','M4 7l8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10'),
+('运行中','containers?state=running','M1 12h5l4-9 4 18 4-9h5'),
+('已停止','containers?state=stopped','M5 5h14v14H5z'),
+('镜像总数','images','M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5'),
+('数据卷','volumes','M3 6a9 4 0 1 0 18 0 9 4 0 1 0-18 0M3 6v12a9 4 0 0 0 18 0V6M3 12a9 4 0 0 0 18 0'),
+('网络总数','networks','M9 2h6v6H9zM2 16h6v6H2zM16 16h6v6h-6zM12 8v4M5 16v-4h14v4')] %}
+<a href="/docker/{{target}}"><strong>{{counts[loop.index0]}}</strong>{{text}}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{path}}"/></svg></a>
+{% endfor %}</div>
+<div class="node"><b>●　当前主机　{{host}}</b><span>Docker {{version}}　·　{{cores}} 核</span><a href="/#installed">打开导航页 ↗</a></div>
+<h2>快捷入口</h2><div class="shortcuts">
+{% for href,name,desc in [('/#store','应用商店','浏览与安装应用'),('/#workbench','Compose','项目监控与配置'),('/docker/protection','应用保护','备份计划与恢复点'),('/update-center','镜像更新','检测版本与回滚')] %}
+<a href="{{href}}"><b>{{name}}</b><small>{{desc}}</small></a>{% endfor %}
+</div>
+<div class="dash-grid"><section><h2>系统资源 <small id="sample">正在采样</small></h2>
+{% for id,name in [('cpu','CPU'),('memory','内存'),('disk','磁盘 · /data 所在分区')] %}
+<div class="gauge" id="{{id}}"><b>{{name}}</b><output>—</output><progress max="100" aria-label="{{name}}"></progress><small>等待数据</small></div>
+{% endfor %}</section>
+<section><h2>系统事件 <small>近 24 小时 · 最多 30 条</small></h2>
+<div class="event-list">
+{% for stamp,action,name in events or [] %}<div><b class="ev-{{action}}">{{{'create':'创建','start':'启动','stop':'停止','die':'退出','restart':'重启','destroy':'移除','oom':'内存不足'}.get(action,action)}}</b><span>{{name}}</span><small>{{stamp|check_time}}</small></div>
+{% else %}<p>{{'事件暂不可用' if events is none else '暂无容器事件'}}</p>{% endfor %}
+</div></section></div>
+{% else %}
+{% if page=='cleanup' %}<p>仅显示无容器引用的悬空镜像。删除后如需使用，须重新拉取或构建。共享层可能不会释放空间。不会删除数据卷。</p>{% endif %}
+{% if page=='ports' %}<p>显示 Docker 发布的端口映射，不含主机网络模式。</p>{% endif %}
+<section><div class="dock-tools"><input type="search" placeholder="搜索{{title}}" aria-label="搜索{{title}}">
+{% if page=='containers' %}<select aria-label="容器状态"><option value="">所有状态</option><option value="running">运行中</option><option value="stopped">已停止</option></select>{% endif %}<small id="count" role="status"></small></div>
+<div class="dock-scroll"><table><thead><tr>{% for col in columns %}<th>{{col}}</th>{% endfor %}{% if page in ['containers','protection','cleanup','ports'] %}<th>操作</th>{% endif %}</tr></thead>
+<tbody>{% for fields,target in rows %}<tr>{% for field in fields %}<td>{{field}}</td>{% endfor %}
+{% if target %}<td>{% if page=='cleanup' %}<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="image" value="{{target}}"><button class="danger">删除</button></form>
+{% else %}<a href="{{url_for('project_detail',project=target,tab='backups' if page=='protection' else 'containers')}}">{{'备份管理' if page=='protection' else '管理'}}</a>{% endif %}</td>{% endif %}</tr>{% endfor %}</tbody></table></div>
+<p id="empty" hidden>没有符合条件的记录</p></section>
+{% endif %}</main></div></body></html>
