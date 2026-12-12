@@ -30,12 +30,32 @@ if (picker) {
     displayed = lines.filter(line => (!level.value || logLevel(line) === level.value)
       && (!keyword || line.toLocaleLowerCase().includes(keyword)));
     const atBottom = output.scrollHeight - output.clientHeight - output.scrollTop < 24;
-    output.textContent = displayed.join("\n") || (lines.length ? "没有匹配的日志。" : "当前没有日志。");
+    const fragment = document.createDocumentFragment();
+    for (const line of displayed) {
+      const row = document.createElement("span");
+      row.className = "line-" + logLevel(line);
+      const index = keyword ? line.toLocaleLowerCase().indexOf(keyword) : -1;
+      if (index < 0) row.textContent = line;
+      else {
+        const mark = document.createElement("mark");
+        mark.textContent = line.slice(index, index + keyword.length);
+        row.append(line.slice(0,index), mark, line.slice(index + keyword.length));
+      }
+      fragment.append(row, "\n");
+    }
+    const offset = output.scrollTop;
+    output.replaceChildren(fragment);
+    if (!displayed.length) output.textContent = (lines.length ? "没有匹配的日志。" : "当前没有日志。");
     count.textContent = displayed.length + " / " + lines.length + " 行";
     download.disabled = displayed.length === 0;
-    if (atBottom) output.scrollTop = output.scrollHeight;
+    output.scrollTop = atBottom ? output.scrollHeight : offset;
   }
 
+  const wrap = document.getElementById("log-wrap");
+  wrap.onclick = () => {
+    const enabled = output.classList.toggle("nowrap");
+    wrap.setAttribute("aria-pressed", String(!enabled));
+  };
   search.addEventListener("input", renderLogs);
   level.addEventListener("change", renderLogs);
   download.addEventListener("click", () => {
@@ -45,6 +65,8 @@ if (picker) {
     link.href = url;
     link.download = picker.selectedOptions[0].dataset.name + ".log";
     link.click();
+    download.textContent = "已请求下载";
+    setTimeout(() => download.textContent = "下载显示结果", 1400);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
@@ -112,11 +134,13 @@ if (picker) {
 
 for (const form of document.querySelectorAll("[data-compose-confirm]")) {
   form.addEventListener("submit", event => {
+    if (form.hasAttribute("aria-busy")) return event.preventDefault();
     if (form.dataset.composeConfirm && !window.confirm(form.dataset.composeConfirm)) {
       event.preventDefault();
       return;
     }
     const button = event.submitter || form.querySelector("button");
+    button.dataset.original = button.textContent;
     button.disabled = true;
     button.textContent = "处理中…";
     form.setAttribute("aria-busy", "true");
@@ -179,8 +203,8 @@ function formatRate(bytes) {
 
 const rateFields = ["rx", "tx", "read", "write"];
 const trends = [
-  ["cpu", [["cpu","#107971"]], 5, value => value.toFixed(1) + "%"],
-  ["memory", [["memory","#4664b4"]], 1048576, formatMemory],
+  ["cpu", [["cpu","#5268ee"]], 5, value => value.toFixed(1) + "%"],
+  ["memory", [["memory","#9061dd"]], 1048576, formatMemory],
   ["network", [["rx","#107971"],["tx","#4664b4"]], 1024, formatRate],
   ["disk", [["read","#107971"],["write","#4664b4"]], 1024, formatRate],
 ];
@@ -195,19 +219,49 @@ function drawTrend(canvas, points, series, minimum) {
   const ctx = canvas.getContext("2d");
   ctx.scale(ratio, ratio);
   const top = Math.max(minimum, ...points.flatMap(point => series.map(([key]) => point[key] ?? 0))) * 1.12;
-  ctx.strokeStyle = "#dce8ed";
+  ctx.strokeStyle = "#dfe6f4";
+  ctx.setLineDash([3,4]);
   for (const fraction of [0.25, 0.5, 0.75, 1]) {
     ctx.beginPath();
     ctx.moveTo(0, height * fraction - 1);
     ctx.lineTo(width, height * fraction - 1);
     ctx.stroke();
   }
+  ctx.setLineDash([]);
   const end = Date.now();
   const start = Math.max(end - historyWindow, (points[0]?.time || end) - 4000);
   const span = Math.max(15000, end - start);
   const x = point => (point.time - (end - span)) / span * (width - 4);
   const y = value => height - 2 - value / top * (height - 5);
+  canvas.onpointermove = event => {
+    const pos = event.clientX - canvas.getBoundingClientRect().left;
+    const point = points.reduce((best,p) => !best || Math.abs(x(p)-pos) < Math.abs(x(best)-pos) ? p : best, null);
+    if (!point) return;
+    const labels = {cpu:"CPU", memory:"内存",rx:"收",tx:"发",read:"读",write:"写"};
+    const values = series.map(([k]) => labels[k]+" "+(!Number.isFinite(point[k]) ? "—" :
+      k==="cpu" ? point[k].toFixed(1)+"%" : k==="memory" ? formatMemory(point[k]) : formatRate(point[k])));
+    canvas.nextElementSibling.textContent = new Date(point.time).toTimeString().slice(0,8)+" · "+values.join(" / ");
+  };
+  canvas.onpointerleave = () => {
+    canvas.nextElementSibling.textContent = "刻度 0–" + trends.find(t=>t[1]===series)[3](top);
+  };
   for (const [metric, color] of series) {
+    const fill = ctx.createLinearGradient(0,0,0,height);
+    fill.addColorStop(0,color+"44");
+    fill.addColorStop(1,color+"02");
+    ctx.fillStyle = fill;
+    let last;
+    for (const point of points) {
+      if (last && Number.isFinite(last[metric]) && Number.isFinite(point[metric])) {
+        ctx.beginPath();
+        ctx.moveTo(x(last),height);
+        ctx.lineTo(x(last),y(last[metric]));
+        ctx.lineTo(x(point),y(point[metric]));
+        ctx.lineTo(x(point),height);
+        ctx.fill();
+      }
+      last = point;
+    }
     ctx.beginPath();
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.8;
@@ -227,7 +281,7 @@ function drawTrend(canvas, points, series, minimum) {
     if (latest) {
       ctx.beginPath();
       ctx.fillStyle = color;
-      ctx.arc(x(latest), y(latest[metric]), 2, 0, Math.PI * 2);
+      ctx.arc(x(latest), y(latest[metric]), 3, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -239,7 +293,7 @@ function renderTrend(card) {
   for (const [name, series, minimum, format] of trends) {
     const canvas = card.querySelector('[data-series="' + name + '"]');
     const top = drawTrend(canvas, points, series, minimum);
-    if (top) card.querySelector("[data-" + name + "-scale]").textContent = "刻度 0–" + format(top);
+    if (top && !canvas.matches(":hover")) card.querySelector("[data-" + name + "-scale]").textContent = "刻度 0–" + format(top);
   }
 }
 
@@ -401,8 +455,8 @@ if (terminal) {
         return;
       }
       status.textContent = "正在连接…";
-      view = new window.Terminal({cursorBlink:true, fontSize:13, scrollback:1500,
-                                  disableStdin:true, theme:{background:"#101827",foreground:"#e2ecff"}});
+      view = new window.Terminal({cursorBlink:true, lineHeight:1.25, fontSize:14, scrollback:1500,
+                                  disableStdin:true, theme:{background:"#101827",foreground:"#e2ecff",cursor:"#67e8d2",selectionBackground:"#43528f",green:"#60dfba",blue:"#89adff"}});
       fit = new window.FitAddon.FitAddon();
       view.loadAddon(fit);
       view.open(screen);
@@ -569,3 +623,56 @@ if (upgradePlanner) {
     }
   });
 }
+
+window.addEventListener("pageshow", () => {
+  for (const button of document.querySelectorAll("button[data-original]")) {
+    button.disabled = false;
+    button.textContent = button.dataset.original;
+    button.form.removeAttribute("aria-busy");
+  }
+});
+
+const editor = document.getElementById("compose-editor");
+if (editor) {
+  const numbers = document.getElementById("numbers");
+  const expand = document.getElementById("editor-expand");
+  const draft = document.getElementById("draft-state");
+  const apply = document.getElementById("apply-draft");
+  const invalid = !!document.querySelector("#panel-compose .compose-error");
+  let lines = 0;
+  function position() {
+    const before = editor.value.slice(0, editor.selectionStart).split("\n");
+    document.getElementById("position").textContent = "行 " + before.length + "，列 " + (before.at(-1).length+1);
+  }
+  function syncEditor() {
+    const count = editor.value.split("\n").length;
+    if (count !== lines) {
+      numbers.textContent = Array.from({length:count},(_,i)=>i+1).join("\n");
+      lines = count;
+    }
+    numbers.scrollTop = editor.scrollTop;
+    const dirty = invalid || editor.value !== editor.defaultValue;
+    draft.textContent = dirty ? "未保存 · 请先校验" : "共 " + lines + " 行";
+    draft.classList.toggle("dirty",dirty);
+    if (apply) apply.disabled = dirty;
+    position();
+  }
+  editor.oninput = syncEditor;
+  editor.onscroll = () => numbers.scrollTop = editor.scrollTop;
+  editor.onkeyup = editor.onclick = editor.onselect = position;
+  editor.onkeydown = e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="s") {
+      e.preventDefault();
+      const save = editor.form.querySelector("button.primary");
+      if (save && !save.disabled) editor.form.requestSubmit(save);
+    }
+  };
+  expand.onclick = () => {
+    const wide = editor.form.classList.toggle("wide-editor");
+    expand.setAttribute("aria-pressed", String(wide));
+    expand.textContent = wide ? "收起编辑" : "展开编辑";
+    editor.focus();
+  };
+  syncEditor();
+}
+

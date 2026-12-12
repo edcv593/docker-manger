@@ -15,12 +15,12 @@
   <div class="project-heading">
     <a class="project-back" href="{{url_for('home',_anchor='workbench')}}">← 项目与容器</a>
     <h1>{{project}}</h1>
-    <span class="meta">{{containers|length}} 个容器{% if managed %} · 面板管理{% endif %}</span>
+    <span class="meta">{{containers|selectattr("status","equalto","running")|list|length}} / {{containers|length}} 个容器运行中{% if managed %} · 面板管理{% endif %}</span>
   </div>
   {% set tabs = [('containers','容器'), ('logs','实时日志'), ('compose','Compose 配置'), ('updates','镜像更新'), ('backups','备份'), ('rollback','回滚')] %}
   <nav class="project-tabs" role="tablist" aria-label="项目详情">
     {% for key,label in tabs %}
-    <a id="tab-{{key}}" role="tab" href="{{url_for('project_detail',project=project,tab=key)}}" data-project-tab="{{key}}" aria-controls="panel-{{key}}" aria-selected="{{'true' if tab == key else 'false'}}" tabindex="{{0 if tab == key else -1}}">{{label}}</a>
+    <a id="tab-{{key}}" role="tab" href="{{url_for('project_detail',project=project,tab=key)}}" data-project-tab="{{key}}" aria-controls="panel-{{key}}" aria-selected="{{'true' if tab == key else 'false'}}" tabindex="{{0 if tab == key else -1}}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{['M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10','M4 4h16v16H4zM8 9l3 3-3 3M14 15h3','M7 6l-5 6 5 6M17 6l5 6-5 6M14 3l-4 18','M20 11a8 8 0 1 0-2 7M20 4v7h-7','M3 4h18v5H3zM5 9v11h14V9M10 13h4','M4 10a8 8 0 1 1 1 7M4 4v6h6M12 8v5l3 1'][loop.index0]}}"/></svg>{{label}}</a>
     {% endfor %}
   </nav>
   {% for tone,message in get_flashed_messages(with_categories=true) %}<p class="notice" data-tone="{{tone}}" role="status">{{message}}</p>{% endfor %}
@@ -72,7 +72,7 @@
         <div class="log-toolbar">
           <span id="log-count" class="meta" aria-live="polite">最近 150 行</span>
           <span id="log-state" class="meta" role="status"></span>
-          <button type="button" id="log-toggle" aria-pressed="false">开始刷新</button>
+          <button type="button" id="log-wrap" aria-pressed="true">自动换行</button><button type="button" id="log-toggle" aria-pressed="false">开始刷新</button>
           <button type="button" id="log-download" disabled>下载显示结果</button>
         </div>
         <pre id="live-log" tabindex="0">点击「开始刷新」查看最近日志。</pre>
@@ -84,11 +84,11 @@
     {% if error %}<p class="compose-error" role="alert">{{error}}</p>{% endif %}
     {% if managed %}
     <p id="compose-help" class="meta">保存草稿会校验 YAML 和 Compose 配置。部署配置仍以当前运行版本为准。</p>
-    <form method="post">
+    <form method="post" data-compose-confirm="">
       <input type="hidden" name="csrf" value="{{session.csrf}}">
       <input type="hidden" name="revision" value="{{revision}}">
-      <label for="compose-editor">Compose YAML{% if revision %} · 草稿第 {{revision}} 版{% endif %}</label>
-      <textarea id="compose-editor" aria-describedby="compose-help" spellcheck="false" name="compose" rows="16" required>{{spec}}</textarea>
+      <div class="yaml-bar"><label for="compose-editor">compose.yaml{% if revision %} · 草稿第 {{revision}} 版{% endif %}</label><span role="status" id="draft-state"></span><button type="button" aria-pressed="false" id="editor-expand">展开编辑</button></div>
+      <div class="yaml-body"><pre aria-hidden="true" id="numbers"></pre><textarea wrap="off" id="compose-editor" aria-describedby="compose-help" spellcheck="false" name="compose" rows="16" required>{{spec}}</textarea></div><div class="yaml-foot"><span id="position"></span><span>YAML · 空格 2</span></div>
       {% if locked %}<a class="btn" href="{{url_for('project_detail',project=project)}}">重新打开项目</a>{% else %}<button class="primary">校验并保存草稿</button>{% endif %}
     </form>
     {% if changes %}
@@ -100,7 +100,7 @@
         <input type="hidden" name="csrf" value="{{session.csrf}}">
         <input type="hidden" name="revision" value="{{revision}}">
         <input type="hidden" name="base" value="{{base_hash}}">
-        <button class="primary">备份并应用草稿</button>
+        <button id="apply-draft" class="primary">备份并应用草稿</button>
       </form>
       {% endif %}
     </section>
