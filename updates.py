@@ -26,10 +26,15 @@ def config_digest(manifest, image):
     entries = manifest if isinstance(manifest, list) else [manifest]
     matches = set()
     for entry in entries:
-        platform = entry.get("Descriptor", {}).get("platform", {})
+        platform = entry.get("Descriptor", {}).get("platform") or {}
         if platform.get("os") != image["Os"] or platform.get("architecture") != image["Architecture"]:
             continue
-        if image.get("Variant") and platform.get("variant") != image["Variant"]:
+        local_variant = image.get("Variant")
+        remote_variant = platform.get("variant")
+        if image["Architecture"] == "arm64":
+            local_variant = local_variant or "v8"
+            remote_variant = remote_variant or "v8"
+        if local_variant and remote_variant != local_variant:
             continue
         for key in ("SchemaV2Manifest", "OCIManifest"):
             digest = (entry.get(key) or {}).get("config", {}).get("digest")

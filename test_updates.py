@@ -58,3 +58,13 @@ class TestUpdates(unittest.TestCase):
                 registry_tags("registry.example", "tools/demo", "auth.example")
             self.assertTrue(calls[1][1].startswith("Basic "))
             self.assertEqual(calls[2][1], "Bearer opaque")
+    def test_arm64_default_variant_matches_private_registry_descriptor(self):
+        image = {"Os":"linux", "Architecture":"arm64", "Variant":"v8"}
+        entry = {"Descriptor":{"platform":{"os":"linux","architecture":"arm64"}},
+                 "OCIManifest":{"config":{"digest":"sha256:arm64"}}}
+        attestation = {"Descriptor":{"platform":{"os":"unknown","architecture":"unknown"}},
+                       "OCIManifest":{"config":{"digest":"sha256:attestation"}}}
+        self.assertEqual(config_digest([entry, attestation], image), "sha256:arm64")
+        entry["Descriptor"]["platform"]["variant"] = "v9"
+        with self.assertRaises(ValueError):
+            config_digest([entry, attestation], image)
