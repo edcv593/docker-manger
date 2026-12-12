@@ -25,14 +25,6 @@ if (search) {
   search.oninput = display;
   display();
 }
-for (const form of document.querySelectorAll(".dock form")) {
-  form.onsubmit = () => {
-    const button = form.querySelector("button");
-    if (button.disabled || !confirm("确认删除悬空镜像 "+form.elements.image.value.slice(7,19)+"？此操作无法撤销。")) return false;
-    button.disabled = true;
-    button.textContent = "删除中…";
-  };
-}
 const sample = document.getElementById("sample");
 let last;
 async function measure() {
@@ -108,6 +100,9 @@ if (library) {
     if(!i)return;
     heading(panel,i);
     const tools=add(panel,"div","","im-actions");
+    add(tools,"button","创建容器","primary").onclick=()=>openLaunch(i);
+    add(tools,"button","新增标签").onclick=()=>openImageAction(i,true);
+    add(tools,"button","导出 TAR").onclick=()=>openImageAction(i,false);
     const copy=add(tools,"button","复制 ID");
     copy.onclick=async()=>{
       try {await navigator.clipboard.writeText(i.id);copy.textContent="已复制";}
@@ -188,3 +183,129 @@ if (library) {
   one("#im-next").onclick=()=>{page++;render()};
   render();
 }
+
+const pullDialog = document.getElementById("pull-window");
+if (pullDialog) {
+  const form = document.getElementById("pull-form");
+  const submit = form.querySelector("button");
+  const open = document.getElementById("pull-open");
+  const status = document.getElementById("pull-state");
+  const layers = document.getElementById("pull-layers");
+  const refresh = document.getElementById("pull-refresh");
+  let timer, pending = false;
+  function lock(value) {
+    submit.disabled = form.elements.repo.disabled = form.elements.tag.disabled = value;
+  }
+  async function sync(body) {
+    if (pending) return;
+    clearTimeout(timer);
+    pending = true;
+    lock(true);
+    if (body) {
+      layers.replaceChildren();
+      refresh.hidden = true;
+      status.textContent = "正在提交…";
+    }
+    try {
+      const res = await fetch("/docker/images/pull",{
+        method:body?"POST":"GET",body,cache:"no-store",signal:AbortSignal.timeout(10000)
+      });
+      if (![200,202,400,409].includes(res.status)) throw Error();
+      const job = await res.json();
+      const running = job.state==="running";
+      const waiting = running || job.retry>0;
+      if (job.ref && (waiting || !form.elements.repo.value)) {
+        const pos = job.ref.lastIndexOf(":");
+        form.elements.repo.value = job.ref.slice(0,pos);
+        form.elements.tag.value = job.ref.slice(pos+1);
+      }
+      status.dataset.state = job.state;
+      status.textContent = [job.ref,job.message,job.retry ? job.retry+" 秒后可重试":""].filter(Boolean).join(" · ");
+      open.textContent = running ? "查看拉取进度" : "＋ 拉取镜像";
+      submit.textContent = running ? "拉取中…" : job.state==="error" ? "重试拉取" : "开始拉取";
+      refresh.hidden = job.state!=="done";
+      const fragment = document.createDocumentFragment();
+      for (const [id,layer] of Object.entries(job.layers||{})) {
+        const line = document.createElement("div");
+        const percent = layer.total>0 ? Math.min(100,Math.round(layer.current*100/layer.total)) : null;
+        line.textContent = id+" · "+layer.label+(percent===null?"":" "+percent+"%");
+        const bar = document.createElement("progress");
+        bar.max=100;
+        if (percent!==null) bar.value=percent;
+        else if (["完成","已存在","下载完成"].includes(layer.label)) bar.value=100;
+        line.append(bar);
+        fragment.append(line);
+      }
+      layers.replaceChildren(fragment);
+      lock(waiting);
+      if (waiting) timer=setTimeout(()=>sync(),1000);
+    } catch {
+      status.dataset.state="error";
+      status.textContent="无法读取任务状态，请重新打开窗口确认进度，或刷新页面重新登录。";
+      lock(false);
+      submit.textContent="重新查询";
+      submit.onclick=e=>{e.preventDefault();submit.onclick=null;sync()};
+    } finally { pending=false; }
+  }
+  open.onclick=()=>{pullDialog.showModal();submit.onclick=null;sync()};
+  document.getElementById("pull-close").onclick=()=>pullDialog.close();
+  refresh.onclick=()=>location.reload();
+  form.onsubmit=e=>{e.preventDefault();if(!submit.disabled)sync(new FormData(form))};
+}
+
+function openImageAction(image, tagging) {
+  const dialog = document.getElementById("image-action");
+  const form = document.getElementById("action-form");
+  const note = document.getElementById("action-note");
+  const submit = document.getElementById("action-submit");
+  const close = document.getElementById("action-close");
+  const fields = form.elements;
+  const title = tagging ? "新增标签" : "导出 TAR";
+  form.reset();
+  for (const [id,enabled] of [["tag-fields",tagging],["export-fields",!tagging]]) {
+    const group=document.getElementById(id);
+    group.hidden=group.disabled=!enabled;
+  }
+  document.getElementById("action-title").textContent=title;
+  document.getElementById("action-source").textContent=image.name+" · "+image.short;
+  fields.image.value=image.id;
+  fields.repo.value=image.tags.length ? image.name : "";
+  fields.ref.replaceChildren(...(image.tags.length ? image.tags : [image.id]).map(ref=>new Option(ref,ref)));
+  note.textContent="";
+  submit.disabled=close.disabled=false;
+  submit.textContent=title;
+  close.onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if(close.disabled)e.preventDefault()};
+  form.onsubmit=e=>{
+    if (!tagging) {
+      note.textContent="已请求导出，请在浏览器下载列表中确认进度和结果。";
+      return;
+    }
+    e.preventDefault();
+    if (submit.disabled) return;
+    const data=new FormData(form);
+    submit.disabled=close.disabled=true;
+    document.getElementById("tag-fields").disabled=true;
+    submit.textContent="正在检查标签…";
+    note.textContent="";
+    fetch("/docker/images/tag",{method:"POST",body:data,signal:AbortSignal.timeout(30000)})
+      .then(async res=>{
+        const result=await res.json();
+        note.textContent=result.message;
+        if(res.ok) {
+          submit.textContent="刷新镜像列表";
+          form.onsubmit=event=>{event.preventDefault();location.reload()};
+        } else {
+          document.getElementById("tag-fields").disabled=false;
+          submit.textContent="重新提交";
+        }
+      }).catch(()=>{
+        note.textContent="未能确认操作结果，请先刷新列表核对标签。";
+        document.getElementById("tag-fields").disabled=false;
+        submit.textContent="重试";
+      }).finally(()=>{submit.disabled=close.disabled=false});
+  };
+  dialog.showModal();
+}
+
+

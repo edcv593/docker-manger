@@ -13,6 +13,7 @@ class Console(TestCase):
         self.addCleanup(mock.stop)
         self.engine = mock.start().return_value
         api = self.api = self.engine.api
+        api.df.return_value = dict(Images=[],Containers=[],Volumes=[],BuildCache=[],LayersSize=0)
         api.info.return_value = dict(Name="Osaka",NCPU=4,ServerVersion="27.5")
         api.containers.return_value = [dict(Id=str(n),Names=["/"+name],ImageID="active",
             State="running" if n!=2 else "exited",Image="example:latest",Ports=[dict(
@@ -43,8 +44,8 @@ class Console(TestCase):
             self.assertEqual(self.web.post(url,headers=self.auth,data=dict(csrf=token,image=image)).status_code,409)
         self.api.remove_image.assert_not_called()
         target = "sha256:"+"a"*64
-        self.assertEqual(self.web.post(url,headers=self.auth,data=dict(csrf=token,image=target)).status_code,302)
-        self.api.remove_image.assert_called_once_with(target,force=False,noprune=True)
+        self.assertEqual(self.web.post(url,headers=self.auth,data=dict(csrf=token,image=target)).status_code,409)
+        self.api.remove_image.assert_not_called()
 
     def test_image_links(self):
         from console_views import images

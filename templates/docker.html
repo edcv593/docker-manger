@@ -35,6 +35,57 @@
 {% else %}<p>{{'事件暂不可用' if events is none else '暂无容器事件'}}</p>{% endfor %}
 </div></section></div>
 {% elif page=='images' %}
+<script defer src="/static/deploy.js?v={{panel_revision}}"></script>
+<dialog id="launch" aria-labelledby="launch-title">
+<header><h2 id="launch-title">创建容器</h2><button type="button" id="launch-close" aria-label="关闭创建窗口">×</button></header>
+<div id="launch-image"></div>
+<form id="launch-form" autocomplete="off">
+<input type="hidden" name="csrf" value="{{session.csrf}}">
+<input type="hidden" name="image">
+<fieldset id="launch-fields">
+<div class="launch-pair"><label>容器名称<input name="name" required maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{1,127}"></label>
+<label>网络<select name="network" required></select></label></div>
+<div class="launch-title">端口映射<button type="button" id="new-port">＋ 添加端口</button></div>
+<small id="launch-hint"></small><div id="launch-ports"></div>
+<div class="launch-title">目录映射<button type="button" id="new-mount">＋ 添加目录</button></div>
+<small id="vol-hint"></small><div id="launch-mounts"></div>
+<label class="launch-title" for="launch-env">环境变量</label>
+<textarea name="env" id="launch-env" rows="3" spellcheck="false" placeholder="每行一个 KEY=value，例如 TZ=Asia/Shanghai"></textarea>
+<small>变量值会在预览中隐藏。拥有 Docker 管理权限的人仍可读取容器环境变量。</small>
+</fieldset>
+<pre id="launch-plan" hidden></pre>
+<p id="launch-state" role="status"></p>
+<footer><button type="button" id="launch-back" hidden>返回修改</button><button id="launch-next" class="primary">预览部署</button><a class="btn primary" id="launch-link" hidden>查看容器</a></footer>
+</form></dialog>
+<dialog id="image-action"  aria-labelledby="action-title">
+<header><h2 id="action-title"></h2><button type="button" aria-label="关闭" id="action-close">×</button></header>
+<code id="action-source"></code>
+<form id="action-form" method="post" action="/docker/images/export">
+<input type="hidden" name="csrf" value="{{session.csrf}}">
+<input type="hidden" name="image">
+<fieldset id="tag-fields">
+<label>目标仓库<input name="repo" required maxlength="255" placeholder="例如 team/app"></label>
+<label>新标签<input name="tag" required maxlength="128" placeholder="例如 stable"></label>
+<p>仅增加本地标签，不推送到仓库，不覆盖已有标签。</p>
+</fieldset>
+<fieldset id="export-fields">
+<label>导出版本<select name="ref"></select></label>
+<p>下载 Docker TAR 包，包含镜像层和配置，不含容器数据卷。可用 docker load -i 导入。</p>
+</fieldset>
+<p id="action-note" role="status"></p>
+<button class="primary" id="action-submit"></button>
+</form></dialog>
+<dialog id="pull-window" aria-labelledby="pull-title">
+<header><h2 id="pull-title">拉取镜像</h2><button id="pull-close" aria-label="关闭">×</button></header>
+<p>自动使用<a href="/settings/advanced">已配置的仓库认证</a>。同名标签会指向新镜像，运行中的容器不会重建。</p>
+<form id="pull-form">
+<input type="hidden" name="csrf" value="{{session.csrf}}">
+<label>镜像仓库<input required autocomplete="off" name="repo" maxlength="255" placeholder="例如 ghcr.io/owner/app 或 nginx"></label>
+<label>标签<input required name="tag" maxlength="128" value="latest"></label>
+<button class="primary">开始拉取</button>
+</form>
+<p id="pull-state" role="status"></p><div id="pull-layers"></div>
+<button hidden id="pull-refresh">刷新镜像列表</button></dialog>
 <div id="library" data-images="{{images|tojson|forceescape}}">
 <div class="im-summary">
 {% for label,desc,path in [('镜像总数','本机镜像','M3 3h18v18H3zM3 18l6-6 4 4 4-5 4 4M8 8h1'),('使用中','包含已停止容器','M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10'),('有更新','按关联容器检测','M20 10a8 8 0 1 0-2 8M20 3v7h-7'),('大小合计','包含共享层重复计量','M4 5h16l2 10v5H2v-5zM2 15h20M6 18h2')] %}
@@ -43,7 +94,7 @@
 <section class="im-tools">
 <div><input type="search" placeholder="搜索镜像、标签、ID 或容器" aria-label="搜索镜像">
 <select aria-label="排序"><option value="default">默认排序</option><option value="name">名称 A–Z</option><option value="size">大小降序</option><option value="created">最新创建</option></select>
-<a class="btn" href="/docker/cleanup">空间清理</a><a class="btn primary" href="/update-center">检查更新 ↗</a></div>
+<a class="btn" href="/docker/cleanup">空间清理</a><a class="btn" href="/update-center">更新中心 ↗</a><button id="pull-open" class="primary">＋ 拉取镜像</button></div>
 <div>{% for items in [['全部','有更新','已最新','待确认'],['全部','使用中','未使用'],['列表','卡片']] %}
 <div class="im-group" role="group" aria-label="{{['更新状态','引用状态','视图'][loop.index0]}}">{% for item in items %}<button aria-pressed="{{'true' if loop.first else 'false'}}">{{item}}</button>{% endfor %}</div>{% endfor %}</div>
 </section>
@@ -52,14 +103,14 @@
 <footer><small role="status"></small><button id="im-prev">上一页</button><span></span><button id="im-next">下一页</button></footer></section>
 <section id="im-side" aria-label="镜像详情"></section></div>
 </div>
+{% elif page=='cleanup' %}
+{% include '_storage.html' %}
 {% else %}
-{% if page=='cleanup' %}<p>仅显示无容器引用的悬空镜像。删除后如需使用，须重新拉取或构建。共享层可能不会释放空间。不会删除数据卷。</p>{% endif %}
 {% if page=='ports' %}<p>显示 Docker 发布的端口映射，不含主机网络模式。</p>{% endif %}
 <section><div class="dock-tools"><input type="search" placeholder="搜索{{title}}" aria-label="搜索{{title}}">
 {% if page=='containers' %}<select aria-label="容器状态"><option value="">所有状态</option><option value="running">运行中</option><option value="stopped">已停止</option></select>{% endif %}<small id="count" role="status"></small></div>
-<div class="dock-scroll"><table><thead><tr>{% for col in columns %}<th>{{col}}</th>{% endfor %}{% if page in ['containers','protection','cleanup','ports'] %}<th>操作</th>{% endif %}</tr></thead>
+<div class="dock-scroll"><table><thead><tr>{% for col in columns %}<th>{{col}}</th>{% endfor %}{% if page in ['containers','protection','ports'] %}<th>操作</th>{% endif %}</tr></thead>
 <tbody>{% for fields,target in rows %}<tr>{% for field in fields %}<td>{{field}}</td>{% endfor %}
-{% if target %}<td>{% if page=='cleanup' %}<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="image" value="{{target}}"><button class="danger">删除</button></form>
-{% else %}<a href="{{url_for('project_detail',project=target,tab='backups' if page=='protection' else 'containers')}}">{{'备份管理' if page=='protection' else '管理'}}</a>{% endif %}</td>{% endif %}</tr>{% endfor %}</tbody></table></div>
+{% if target %}<td><a href="{{url_for('project_detail',project=target,tab='backups' if page=='protection' else 'containers')}}">{{'备份管理' if page=='protection' else '管理'}}</a></td>{% endif %}</tr>{% endfor %}</tbody></table></div>
 <p id="empty" hidden>没有符合条件的记录</p></section>
 {% endif %}</main></div></body></html>

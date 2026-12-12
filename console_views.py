@@ -2,8 +2,10 @@
 import time
 import shutil
 import discovery
+import image_pull
+import storage
 from pathlib import Path
-from flask import render_template, request, abort, redirect, flash, jsonify
+from flask import render_template, request, abort, jsonify
 import docker
 
 pages = dict(dashboard="仪表盘", protection="应用保护", containers="容器", images="镜像",
@@ -39,12 +41,6 @@ def events(client):
         stream.close()
 
 
-def candidates(api):
-    used = {c["ImageID"] for c in api.containers(all=True)}
-    return [i for i in api.images(filters={"dangling":True}) if i["Id"] not in used
-            and not any(t != "<none>:<none>" for t in i.get("RepoTags") or [])]
-
-
 def images(api, db):
     with db() as conn:
         cache = discovery.cache(conn)
@@ -75,9 +71,6 @@ def images(api, db):
 
 def inventory(client, page, db):
     api = client.api
-    if page == "cleanup":
-        return ["镜像 ID","镜像大小","创建时间"], [
-            ([i["Id"][7:19],size(i),stamp(i["Created"])],i["Id"]) for i in candidates(api)]
     cs = api.containers(all=True)
     def name(c):
         return (c.get("Names") or [c["Id"][:12]])[0].lstrip("/")
@@ -111,34 +104,24 @@ def inventory(client, page, db):
         for n in api.networks()]
 
 
-def size(i):
-    return f'{i["Size"]/1048576:.1f} MiB'
-
-
 def stamp(value):
     return time.strftime("%Y-%m-%d %H:%M",time.gmtime(value+28800)) if value else "—"
 
 
-def register(app, db, data, revision):
+def register(app, db, data, revision, operations):
+    storage.register(app, db, operations, image_pull.register(app))
     @app.get("/docker/resources")
     def host_metrics():
         return jsonify(resources(data)),200,{"Cache-Control":"no-store"}
 
-    @app.route("/docker/<page>",methods=["GET","POST"])
+    @app.get("/docker/<page>")
     def docker_view(page):
-        if page not in pages or (request.method=="POST" and page!="cleanup"):
+        if page not in pages:
             abort(404)
         context = dict(page=page,title=pages[page],panel_revision=revision)
         client = None
         try:
-            client = docker.from_env(timeout=8)
-            if request.method=="POST":
-                target = request.form.get("image")
-                if target not in {i["Id"] for i in candidates(client.api)}:
-                    abort(409)
-                client.api.remove_image(target,force=False,noprune=True)
-                flash("已删除所选悬空镜像。","success")
-                return redirect("/docker/cleanup")
+            client = docker.from_env(timeout=60 if page=="cleanup" else 8)
             if page=="dashboard":
                 api = client.api
                 info = api.info()
@@ -152,18 +135,18 @@ def register(app, db, data, revision):
                 except Exception:
                     context["events"] = None
             else:
-                if page=="images":
+                if page=="cleanup":
+                    context["space"] = storage.inspect_space(client.api,db)
+                elif page=="images":
                     context["images"] = images(client.api,db)
                 else:
                     context["columns"],context["rows"] = inventory(client,page,db)
-        except (docker.errors.DockerException,OSError,ValueError,KeyError) as exc:
+        except (docker.errors.DockerException,OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
             app.logger.warning("Docker inventory: %s",type(exc).__name__)
-            if request.method=="POST":
-                flash("未能清理，请刷新后确认镜像是否仍未被引用。","error")
-                return redirect("/docker/cleanup")
             context["failed"] = True
         finally:
             if client:
                 client.close()
         return render_template("docker.html",**context),200,{"Cache-Control":"no-store"}
+
 

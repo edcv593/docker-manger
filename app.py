@@ -24,6 +24,7 @@ import ports as host_ports
 import delivery
 import discovery
 import console_views
+import image_deploy
 import dockerhub
 from itsdangerous import BadData, URLSafeTimedSerializer
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
@@ -33,7 +34,7 @@ from online_store import catalog_category, catalog_index, catalog_metadata, conf
 app = Flask(__name__)
 panel_revision = sha256(b"".join(
     (Path(__file__).parent / "static" / name).read_bytes()
-    for name in ("panel.css", "panel.js", "project.js","updates.js","updates.css","sidebar.css","cluster.svg","console.js")
+    for name in ("panel.css", "panel.js", "project.js","updates.js","updates.css","sidebar.css","cluster.svg","console.js","deploy.js","storage.js")
 )).hexdigest()[:12]
 BACKUP_BUNDLE_LIMIT = int(os.getenv("BACKUP_UPLOAD_LIMIT_BYTES", str(1024**3)))
 app.config["MAX_CONTENT_LENGTH"] = BACKUP_BUNDLE_LIMIT + 1048576
@@ -1695,7 +1696,8 @@ def start_scheduler():
             worker_started = True
 
 
-console_views.register(app,status_db,data,panel_revision)
+console_views.register(app,status_db,data,panel_revision,operations)
+image_deploy.register(app,status_db,operations)
 delivery.register(sys.modules[__name__])
 hub.register(sys.modules[__name__])
 discovery.register(sys.modules[__name__])
