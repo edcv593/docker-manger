@@ -1,6 +1,7 @@
 """Local Docker inventory. Never pass raw inspect data to the browser."""
 import time
 import shutil
+import discovery
 from pathlib import Path
 from flask import render_template, request, abort, redirect, flash, jsonify
 import docker
@@ -44,6 +45,34 @@ def candidates(api):
             and not any(t != "<none>:<none>" for t in i.get("RepoTags") or [])]
 
 
+def images(api, db):
+    with db() as conn:
+        cache = discovery.cache(conn)
+    users = {}
+    for c in api.containers(all=True):
+        name = (c.get("Names") or [c["Id"][:12]])[0].lstrip("/")
+        project = (c.get("Labels") or {}).get("com.docker.compose.project") or name
+        entry = cache.get(c["Id"])
+        result = entry[2] if entry and entry[1] else {}
+        kind = result.get("kind")
+        status = {"both":"同标签及跨版本","same":"同标签更新","upgrade":"跨版本升级"}.get(kind)
+        if not status:
+            status = "检查异常" if result.get("failure") or result.get("tag_failure") else result.get("state","未检查")
+        users.setdefault(c["ImageID"],[]).append(dict(
+            name=name, project=project, state=c["State"], status=status,
+            reference=entry[0] if result else c["Image"], checked=stamp(entry[1]) if result else "—",
+            update=kind in ("same","upgrade","both") or status=="有更新"))
+    records = []
+    for image in api.images():
+        ident = image["Id"]
+        links = users.get(ident,[])
+        tags = [tag for tag in image.get("RepoTags") or [] if tag!="<none>:<none>"]
+        records.append(dict(id=ident, tags=tags, digests=image.get("RepoDigests") or [],
+            size=image["Size"], created=stamp(image["Created"]), links=links,
+            update=any(link["update"] for link in links)))
+    return records
+
+
 def inventory(client, page, db):
     api = client.api
     if page == "cleanup":
@@ -71,10 +100,6 @@ def inventory(client, page, db):
         return ["托管项目","更新前备份","定时备份","恢复点","最近备份"], [
             ([n,"开启" if auto else "关闭",f"每 {hours} 小时" if hours else "未设置",count,stamp(last)],n)
             for n,auto,hours,count,last in rows]
-    if page == "images":
-        return ["镜像与标签","ID","镜像大小","引用容器"], [
-            ([", ".join(i.get("RepoTags") or []) or "无标签",i["Id"][7:19],size(i),
-              sum(c["ImageID"]==i["Id"] for c in cs)],None) for i in api.images()]
     if page == "volumes":
         return ["卷名称","驱动","引用容器"], [
             ([v["Name"],v["Driver"],", ".join(name(c) for c in cs if any(
@@ -127,7 +152,10 @@ def register(app, db, data, revision):
                 except Exception:
                     context["events"] = None
             else:
-                context["columns"],context["rows"] = inventory(client,page,db)
+                if page=="images":
+                    context["images"] = images(client.api,db)
+                else:
+                    context["columns"],context["rows"] = inventory(client,page,db)
         except (docker.errors.DockerException,OSError,ValueError,KeyError) as exc:
             app.logger.warning("Docker inventory: %s",type(exc).__name__)
             if request.method=="POST":

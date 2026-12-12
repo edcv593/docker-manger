@@ -45,3 +45,19 @@ class Console(TestCase):
         target = "sha256:"+"a"*64
         self.assertEqual(self.web.post(url,headers=self.auth,data=dict(csrf=token,image=target)).status_code,302)
         self.api.remove_image.assert_called_once_with(target,force=False,noprune=True)
+
+    def test_image_links(self):
+        from console_views import images
+        from unittest.mock import patch
+        self.api.images.return_value[0]["RepoTags"] = ["demo:latest","demo:1"]
+        with patch("console_views.discovery.cache",return_value={
+            "0":("example:latest",1700000000,{"kind":"upgrade"},""),
+            "1":("example:latest",1700000000,{"kind":"none","failure":"timeout"},"")
+        }):
+            rows = images(self.api,center.status_db)
+        self.assertEqual(len(rows[0]["links"]),6)
+        self.assertEqual(len(rows[0]["tags"]),2)
+        self.assertTrue(rows[0]["update"])
+        self.assertEqual(rows[0]["links"][1]["status"],"检查异常")
+        self.assertFalse(rows[1]["update"])
+        self.assertEqual(rows[1]["links"],[])
